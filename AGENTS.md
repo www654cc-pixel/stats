@@ -15,7 +15,7 @@ to one icon (`CombinedModules_icon` store key) showing live system power; clicki
 opens a wide overview panel (`Popup` in `Stats/Views/CombinedView.swift`).
 
 - **Overview panel** (`Stats/Views/CombinedView.swift`): a single-page ~972 pt
-  dashboard — top bar (title + Kimi server switch), six metric tiles, the power
+  dashboard — top bar (title), six metric tiles, the power
   card beside the world clock, the calendar beside the 2x2 quota grid, and a
   full-width proxy card. No pages, no scrolling: everything is visible at once.
   The transparent borderless popup has no outer glass container: primary data
