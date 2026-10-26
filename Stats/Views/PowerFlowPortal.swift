@@ -416,9 +416,11 @@ internal class PowerFlowPortal: NSStackView {
     internal func start() {
         self.refresh()
         self.refreshTimer?.invalidate()
-        self.refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.refresh()
         }
+        timer.tolerance = 0.5
+        self.refreshTimer = timer
     }
 
     internal func stop() {
@@ -511,8 +513,10 @@ internal class PowerFlowPortal: NSStackView {
         self.breakdown.update(model)
         self.updateInfo(model)
 
-        // resample the top process every third tick (~6s)
-        if self.topTicker % 3 == 0 { self.sampleTopProcesses() }
+        // A full-process CPU sample is the most expensive refresh in this card.
+        // Every eighth tick (~16s) is enough for a tooltip and avoids doing it
+        // while the user is just glancing at the live power values.
+        if self.topTicker % 8 == 0 { self.sampleTopProcesses() }
         self.topTicker += 1
     }
 
@@ -797,11 +801,14 @@ private final class PowerBreakdownView: NSStackView {
     func update(_ model: PowerFlowModel) {
         let readings = [model.cpu, model.gpu, model.display, model.others]
         for (index, reading) in readings.enumerated() where index < self.values.count {
+            let text: String
             if let value = reading, value > 0.01 {
-                self.values[index].stringValue = String(format: "%.1fW", value)
+                text = String(format: "%.1fW", value)
             } else {
-                self.values[index].stringValue = "–"
+                text = "–"
             }
+            guard self.values[index].stringValue != text else { continue }
+            self.values[index].stringValue = text
         }
     }
 }
@@ -850,7 +857,9 @@ private class BatteryLevelBar: NSView {
     private var limited: Bool = false
 
     func update(_ model: PowerFlowModel) {
-        self.level = max(0, min(model.level, 1))
+        let level = max(0, min(model.level, 1))
+        guard level != self.level || model.isCharging != self.charging || model.optimizedCharging != self.limited else { return }
+        self.level = level
         self.charging = model.isCharging
         self.limited = model.optimizedCharging
         self.needsDisplay = true

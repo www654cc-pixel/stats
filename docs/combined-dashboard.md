@@ -13,9 +13,11 @@ The popup is approximately 972 points wide and follows a three-column rhythm:
 - The hero power-flow card explains where energy comes from and where it goes.
   Activity Monitor and Settings actions are integrated into this card so the
   upper-left region is useful rather than decorative whitespace.
+- The third row keeps the calendar at 369 pt and splits the remaining width
+  equally between a vertical quota list and a five-holding stock portfolio. Its
+  height still follows the calendar, so adding stocks does not enlarge the panel.
 - Calendar always renders a complete six-week month and keeps Today visible.
-- Quota and world clocks are grouped as compact utility portals.
-- Proxy and launcher share the bottom row at a 62:38 ratio.
+- World clocks sit beside the power card; the proxy spans the bottom row.
 
 ## Liquid Glass language
 
@@ -59,8 +61,22 @@ adapter cannot cover the current load.
 
 ## Portals
 
-- Calendar: full six-week grid with locale-aware labels and stable Today state.
-- Quota: account usage snapshots exposed by the Quota module.
+- Calendar: full six-week grid with locale-aware labels, a stable Today state, the
+  Chinese statutory holiday schedule (放假 / 调休补班 badges) resolved by
+  `ChinaHolidayStore`, and a countdown to the next stretch of days off in the
+  card's footer.
+- Quota: one Kimi key plus Codex and OpenCode Go account usage snapshots exposed
+  by the Quota module. The dashboard uses one vertical provider list.
+- Stocks: up to five `symbol=cost` entries (`sh` / `sz` / `hk` / `us`), configured
+  in System Overview settings and stored only in local defaults. The Shanghai,
+  Shenzhen, and ChiNext indices share the holdings' single batched Tencent quote
+  request every 10 seconds while the dashboard popup is visible, with an 8-second
+  timeout and overlap prevention. Closing the popup cancels the request, timer,
+  and session. Quotes bypass the overview's one-second UI timer and its five row
+  views are reused. Selecting a security or index opens an on-demand intraday
+  chart with minute volume; only that visible detail view polls every 30 seconds.
+  Prices and profit/loss percentages use each security's native trading currency;
+  no currency conversion is performed.
 - Proxy: mihomo API at `127.0.0.1:9090`, including node switch, latency, and live
   throughput; hidden when the service is unreachable.
 - Launcher: user-selected application shortcuts.

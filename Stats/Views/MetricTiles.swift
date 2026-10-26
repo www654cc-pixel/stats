@@ -52,6 +52,9 @@ internal enum Design {
     static let warn = NSColor.systemOrange
     static let critical = NSColor.systemRed
 
+    // calendar: a statutory day off (放假) against a shifted workday (补班)
+    static let holiday = NSColor.systemRed
+
     // neutral bar track shared by every progress bar in the panel
     static let track = NSColor.tertiaryLabelColor.withAlphaComponent(0.18)
 

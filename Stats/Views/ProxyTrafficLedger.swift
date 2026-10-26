@@ -166,9 +166,13 @@ internal final class ProxyTrafficLedger {
             guard let ledger = self, !ledger.started else { return }
             ledger.started = true
             ledger.poll()
-            ledger.timer = Timer.scheduledTimer(withTimeInterval: ledger.pollInterval, repeats: true) { [weak ledger] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: ledger.pollInterval, repeats: true) { [weak ledger] _ in
                 ledger?.poll()
             }
+            // Preserve the accounting interval while allowing launchd/App Nap
+            // to coalesce this wake-up with other work.
+            timer.tolerance = 1
+            ledger.timer = timer
         }
     }
 

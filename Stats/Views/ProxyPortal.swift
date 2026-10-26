@@ -89,6 +89,11 @@ internal class ProxyPortal: NSStackView {
     private var testTimer: Timer?
     private var allDelaysTestedAt: Date = .distantPast
     private let allDelayCacheInterval: TimeInterval = 300
+    private lazy var updatedFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
 
     private static func makeSession() -> URLSession {
         let c = URLSessionConfiguration.ephemeral
@@ -377,13 +382,17 @@ internal class ProxyPortal: NSStackView {
         self.refreshState()
         self.refreshSpeed()
         self.speedTimer?.invalidate()
-        self.speedTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let speedTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.refreshSpeed()
         }
+        speedTimer.tolerance = 0.5
+        self.speedTimer = speedTimer
         self.testTimer?.invalidate()
-        self.testTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        let testTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.refreshState()
         }
+        testTimer.tolerance = 3
+        self.testTimer = testTimer
     }
 
     internal func stop() {
@@ -454,9 +463,7 @@ internal class ProxyPortal: NSStackView {
             .replacingOccurrences(of: "%0", with: "\(conns.direct)")
             .replacingOccurrences(of: "%1", with: "\(conns.proxied)")
 
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        let updated = localizedString("Proxy updated", fmt.string(from: Date()))
+        let updated = localizedString("Proxy updated", self.updatedFormatter.string(from: Date()))
 
         DispatchQueue.main.async {
             self.spark.push(down: Double(speed.down), up: Double(speed.up))

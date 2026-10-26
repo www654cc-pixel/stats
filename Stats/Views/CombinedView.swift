@@ -12,6 +12,13 @@
 import Cocoa
 import Kit
 
+// NSTextField invalidates layout even when assigned the same string. The
+// dashboard refreshes frequently, so avoid paying that cost for stable values.
+private func setTextIfChanged(_ field: NSTextField, _ text: String) {
+    guard field.stringValue != text else { return }
+    field.stringValue = text
+}
+
 internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private var menuBarItem: NSStatusItem? = nil
     private var view: NSView = NSView(frame: NSRect(x: 0, y: 0, width: 0, height: Constants.Widget.height))
@@ -177,9 +184,11 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
 
         self.refreshPowerIcon()
         self.powerTimer?.invalidate()
-        self.powerTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             self?.refreshPowerIcon()
         }
+        timer.tolerance = 0.5
+        self.powerTimer = timer
     }
 
     private var lastPowerImageText: String = ""
@@ -389,10 +398,12 @@ private class Popup: NSStackView, Popup_p {
     private let power: PowerFlowPortal = PowerFlowPortal()
     private let tiles: MetricTilesGrid = MetricTilesGrid()
     private let calendar: CalendarPortal = CalendarPortal()
+    private let stocks: StockPortal = StockPortal()
     private let proxy: ProxyPortal = ProxyPortal()
     private let infoStrip: InfoStrip = InfoStrip()
     private let clockCard: ClockCard = ClockCard()
     private var refreshTimer: Timer?
+    private var refreshTicker = 0
 
     init() {
         self.keyboardShortcut = Store.shared.array(key: "CombinedModules_popup_keyboardShortcut", defaultValue: []) as? [UInt16] ?? []
@@ -434,20 +445,33 @@ private class Popup: NSStackView, Popup_p {
         self.infoStrip.requestQuotaRefresh()
         self.infoStrip.refresh()
         self.clockCard.refresh()
+        self.refreshTicker = 0
         self.refreshTimer?.invalidate()
-        self.refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.tiles.refresh()
-            self?.calendar.refresh()
-            self?.infoStrip.refresh()
-            self?.clockCard.refresh()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.tiles.refresh()
+            self.refreshTicker += 1
+            // These cards contain minute-level data and local countdowns. A
+            // five-second tick keeps them current without recomputing their
+            // entire view state every second or adding any network requests.
+            guard self.refreshTicker % 5 == 0 else { return }
+            self.calendar.refresh()
+            self.infoStrip.refresh()
+            self.clockCard.refresh()
         }
+        timer.tolerance = 0.2
+        self.refreshTimer = timer
         self.power.start()
+        if Store.shared.bool(key: "CombinedModules_icon", defaultValue: false) {
+            self.stocks.start()
+        }
         self.proxy.start()
     }
     fileprivate func disappear() {
         self.refreshTimer?.invalidate()
         self.refreshTimer = nil
         self.power.stop()
+        self.stocks.stop()
         self.proxy.stop()
     }
     fileprivate func setKeyboardShortcut(_ binding: [UInt16]) {
@@ -502,16 +526,18 @@ private class Popup: NSStackView, Popup_p {
             energy.spacing = spacing
             self.addArrangedSubview(energy)
 
-            // Row 3: time & capacity — the calendar beside the 2x2 quota
-            // grid; the quota card follows the calendar height so the row
-            // stays flush (single source: contextHeight).
+            // Row 3: calendar, compact quota list and local-cost portfolio.
+            // The stock card adds one compact index strip; reserve its height
+            // so all five holding rows still fit without compression.
             self.calendar.setSize(width: 369, height: nil)
             self.calendar.refresh()
-            let contextHeight = max(self.calendar.fittingSize.height, 268)
+            let contextHeight = max(self.calendar.fittingSize.height, 310)
             self.calendar.setSize(width: 369, height: contextHeight)
-            self.infoStrip.setWidth(width - spacing - 369, sidebar: true,
+            let utilityWidth = (width - 369 - 2 * spacing) / 2
+            self.infoStrip.setWidth(utilityWidth, sidebar: true,
                                     height: contextHeight, clockVisible: false)
-            let context = NSStackView(views: [self.calendar, self.infoStrip])
+            self.stocks.setSize(width: utilityWidth, height: contextHeight)
+            let context = NSStackView(views: [self.calendar, self.infoStrip, self.stocks])
             context.orientation = .horizontal
             context.alignment = .top
             context.spacing = spacing
@@ -745,10 +771,9 @@ private class InfoStrip: NSStackView {
             q.addArrangedSubview(row)
         }
         quotaSection.addArrangedSubview(q)
-        // Dashboard layout: two rows of two provider blocks — the proven
-        // grid pattern (explicit equal widths & heights; fillEqually degrades
-        // when content demands more width, so widths are pinned instead).
-        // Kimi 1 / Kimi 2 on the first row, Codex / Go on the second.
+        // Dashboard layout: three full-width provider blocks. The narrower
+        // card sits beside the stock portfolio, so a vertical list preserves
+        // useful progress-bar width and only consumes space for real windows.
         let windowTitles = [
             localizedString("Quota window short"),
             localizedString("Quota window week"),
@@ -758,27 +783,15 @@ private class InfoStrip: NSStackView {
             let titles = provider == .openCode ? windowTitles : Array(windowTitles.prefix(2))
             self.quotaGroups.append(QuotaGroupView(providerLabel: provider.label, windowTitles: titles))
         }
-        func makeRow(_ pair: [QuotaGroupView]) -> NSStackView {
-            let row = NSStackView(views: pair)
-            row.orientation = .horizontal
-            row.alignment = .top
-            row.distribution = .fill
-            row.spacing = 26
-            return row
-        }
-        let gridBox = NSStackView(views: [
-            makeRow([self.quotaGroups[0], self.quotaGroups[1]]),
-            makeRow([self.quotaGroups[2], self.quotaGroups[3]])
-        ])
+        let gridBox = NSStackView(views: self.quotaGroups)
         gridBox.orientation = .vertical
         gridBox.alignment = .width
         gridBox.distribution = .fill
-        gridBox.spacing = 8
-        // every block shares the top-left block's width & height (assigned in
-        // setWidth); the grid itself is pinned to the card content width
-        for group in self.quotaGroups.dropFirst() {
-            group.widthAnchor.constraint(equalTo: self.quotaGroups[0].widthAnchor).isActive = true
-            group.heightAnchor.constraint(equalTo: self.quotaGroups[0].heightAnchor).isActive = true
+        gridBox.spacing = 7
+        // A vertical stack can otherwise keep each group's 152pt intrinsic
+        // width inside the pinned 263pt content area, collapsing every bar to 0.
+        self.quotaGroups.forEach { group in
+            group.widthAnchor.constraint(equalTo: gridBox.widthAnchor).isActive = true
         }
         gridBox.isHidden = true
         quotaSection.addArrangedSubview(gridBox)
@@ -855,22 +868,13 @@ private class InfoStrip: NSStackView {
             self.clockWidthConstraint = self.clockBox?.widthAnchor.constraint(equalToConstant: width)
             self.quotaWidthConstraint?.isActive = true
             self.clockWidthConstraint?.isActive = true
-            // 2x2 grid geometry: the card height drives the block height
-            // (grid = height − 58 → 22 insets + 24 header + two 6pt spacings;
-            // rows = grid − 8), so a provider row-count change can never clip.
+            // Only the width is pinned. Each provider keeps its intrinsic height,
+            // so absent API windows collapse instead of leaving empty grid cells.
             let contentWidth = width - 26
-            let columnWidth = (contentWidth - 26) / 2
-            let gridHeight = height - 58
-            let rowHeight = (gridHeight - 8) / 2
             self.gridWidths.forEach { $0.isActive = false }
             self.gridWidths = []
-            if let box = self.groupedBox, let first = self.quotaGroups.first {
-                self.gridWidths = [
-                    box.widthAnchor.constraint(equalToConstant: contentWidth),
-                    box.heightAnchor.constraint(equalToConstant: gridHeight),
-                    first.widthAnchor.constraint(equalToConstant: columnWidth),
-                    first.heightAnchor.constraint(equalToConstant: rowHeight),
-                ]
+            if let box = self.groupedBox {
+                self.gridWidths = [box.widthAnchor.constraint(equalToConstant: contentWidth)]
             }
             self.gridWidths.forEach { $0.isActive = true }
         } else {
@@ -976,19 +980,9 @@ private class InfoStrip: NSStackView {
             error: q.kimiError, errorSlot: 1, note: kimiNote
         )
 
-        let kimi2Note = InfoStrip.staleNote(error: q.kimi2Error, updatedAt: q.kimi2UpdatedAt)
-        rows[1].set(
-            windows: [
-                (pct: q.kimi2FiveHourPct, resetAt: q.kimi2FiveHourResetAt),
-                (pct: q.kimi2WeeklyPct, resetAt: q.kimi2WeeklyResetAt),
-                (pct: nil, resetAt: nil)
-            ],
-            error: q.kimi2Error, errorSlot: 1, note: kimi2Note
-        )
-
         // Codex: show each window the API returned; the weekly slot carries
         // the error when nothing came back.
-        rows[2].set(
+        rows[1].set(
             windows: [
                 (pct: q.codexFiveHourRemainingPct, resetAt: q.codexFiveHourResetAt),
                 (pct: q.codexWeeklyRemainingPct, resetAt: q.codexWeeklyResetAt),
@@ -998,7 +992,7 @@ private class InfoStrip: NSStackView {
         )
 
         // OpenCode Go: three real windows; the monthly slot anchors the row.
-        rows[3].set(
+        rows[2].set(
             windows: [
                 (pct: q.openCodeFiveHourRemainingPct, resetAt: q.openCodeFiveHourResetAt),
                 (pct: q.openCodeWeeklyRemainingPct, resetAt: q.openCodeWeeklyResetAt),
@@ -1017,14 +1011,10 @@ private class InfoStrip: NSStackView {
             (pct: q.kimiWeeklyPct, resetAt: q.kimiWeeklyResetAt)
         ], note: InfoStrip.staleNote(error: q.kimiError, updatedAt: q.kimiUpdatedAt), error: q.kimiError)
         groups[1].set(windows: [
-            (pct: q.kimi2FiveHourPct, resetAt: q.kimi2FiveHourResetAt),
-            (pct: q.kimi2WeeklyPct, resetAt: q.kimi2WeeklyResetAt)
-        ], note: InfoStrip.staleNote(error: q.kimi2Error, updatedAt: q.kimi2UpdatedAt), error: q.kimi2Error)
-        groups[2].set(windows: [
             (pct: q.codexFiveHourRemainingPct, resetAt: q.codexFiveHourResetAt),
             (pct: q.codexWeeklyRemainingPct, resetAt: q.codexWeeklyResetAt)
         ], note: InfoStrip.staleNote(error: q.codexError, updatedAt: q.codexUpdatedAt), error: q.codexError)
-        groups[3].set(windows: [
+        groups[2].set(windows: [
             (pct: q.openCodeFiveHourRemainingPct, resetAt: q.openCodeFiveHourResetAt),
             (pct: q.openCodeWeeklyRemainingPct, resetAt: q.openCodeWeeklyResetAt),
             (pct: q.openCodeMonthlyRemainingPct, resetAt: q.openCodeMonthlyResetAt)
@@ -1206,10 +1196,12 @@ private class ClockCard: NSStackView {
         var cityIdx = 0
         for r in readings {
             if r.isLocal {
-                self.localEntry?.time.stringValue = r.time
+                if let time = self.localEntry?.time {
+                    setTextIfChanged(time, r.time)
+                }
             } else if cityIdx < self.cityEntries.count {
-                self.cityEntries[cityIdx].time.stringValue = r.time
-                self.cityEntries[cityIdx].delta.stringValue = r.dayDelta == 0 ? "" : String(format: "%+dd", r.dayDelta)
+                setTextIfChanged(self.cityEntries[cityIdx].time, r.time)
+                setTextIfChanged(self.cityEntries[cityIdx].delta, r.dayDelta == 0 ? "" : String(format: "%+dd", r.dayDelta))
                 cityIdx += 1
             }
         }
@@ -1341,14 +1333,12 @@ private class ClockCard: NSStackView {
 // the row visible to carry an error).
 public enum QuotaProvider: CaseIterable {
     case kimi
-    case kimi2
     case codex
     case openCode
 
     var label: String {
         switch self {
-        case .kimi: return localizedString("Quota provider Kimi 1")
-        case .kimi2: return localizedString("Quota provider Kimi 2")
+        case .kimi: return localizedString("Quota provider Kimi")
         case .codex: return localizedString("Quota provider Codex")
         case .openCode: return localizedString("Quota provider OpenCode")
         }
@@ -1429,21 +1419,21 @@ private class QuotaWindowRow: NSStackView {
     func set(pct: Double?, resetAt: Date?, note: String?) {
         guard let p = pct else {
             self.isHidden = true
-            self.valueField.stringValue = ""
-            self.countdownField.stringValue = ""
+            setTextIfChanged(self.valueField, "")
+            setTextIfChanged(self.countdownField, "")
             return
         }
         self.isHidden = false
         let color = InfoStrip.quotaColor(p)
         self.bar.set(fraction: p / 100, color: color)
-        self.valueField.stringValue = "\(Int(p.rounded()))%"
+        setTextIfChanged(self.valueField, "\(Int(p.rounded()))%")
         self.valueField.textColor = color
         self.valueField.toolTip = note ?? localizedString("Quota remaining", "\(Int(p.rounded()))")
         if let deadline = resetAt, let text = QuotaCountdownFormatter.text(until: deadline) {
-            self.countdownField.stringValue = text
+            setTextIfChanged(self.countdownField, text)
             self.countdownField.toolTip = localizedString("Quota updated at", shortDateText(deadline))
         } else {
-            self.countdownField.stringValue = ""
+            setTextIfChanged(self.countdownField, "")
             self.countdownField.toolTip = nil
         }
     }
@@ -1452,10 +1442,10 @@ private class QuotaWindowRow: NSStackView {
     func setError(_ message: String?) {
         self.isHidden = false
         self.bar.set(fraction: 0, color: .systemRed)
-        self.valueField.stringValue = "!"
+        setTextIfChanged(self.valueField, "!")
         self.valueField.textColor = .systemRed
         self.valueField.toolTip = message
-        self.countdownField.stringValue = ""
+        setTextIfChanged(self.countdownField, "")
         self.countdownField.toolTip = nil
     }
 }
@@ -1470,49 +1460,22 @@ private class QuotaGroupView: NSStackView {
 
         self.orientation = .vertical
         self.alignment = .width
-        // Rows spread evenly across the block height (space-evenly): flexible
-        // spacers, all equal height, above the first row and after every row.
-        // The title hugs at .required so surplus height lands in the spacers
-        // instead of inflating the 14pt title line (the old gravity-area
-        // stack failed the opposite way — compression squeezed it to 5pt).
         self.distribution = .fill
-        self.spacing = 0
+        self.spacing = 3
 
         let title = NSTextField(labelWithString: providerLabel)
         title.font = .systemFont(ofSize: 11, weight: .semibold)
         title.textColor = .labelColor
         title.alignment = .left
         self.addArrangedSubview(title)
-        // the default autoresizing mask pins the label to its intrinsic width
-        // and parks it at the trailing edge; opt out and pin it to the card.
-        // Must run AFTER the label joins the hierarchy — a constraint between
-        // two views with no common ancestor throws on activation.
         title.translatesAutoresizingMaskIntoConstraints = false
         title.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
-        // the provider name is the row's only label — never let it shrink
         title.setContentCompressionResistancePriority(.required, for: .vertical)
         title.setContentHuggingPriority(.required, for: .vertical)
 
-        func makeSpacer() -> NSView {
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-            spacer.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-            return spacer
-        }
-        var spacers: [NSView] = []
-        let topSpacer = makeSpacer()
-        spacers.append(topSpacer)
-        self.addArrangedSubview(topSpacer)
         self.rows.forEach { row in
             self.addArrangedSubview(row)
-            // pin every row to the group width so the bar can stretch
             row.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
-            let spacer = makeSpacer()
-            spacers.append(spacer)
-            self.addArrangedSubview(spacer)
-        }
-        for spacer in spacers.dropFirst() {
-            spacer.heightAnchor.constraint(equalTo: spacers[0].heightAnchor).isActive = true
         }
     }
 
@@ -1805,7 +1768,9 @@ private class QuotaMiniBar: NSView {
     private var color: NSColor = .lightGray
 
     func set(fraction: Double, color: NSColor) {
-        self.fraction = max(0, min(fraction, 1))
+        let fraction = max(0, min(fraction, 1))
+        guard fraction != self.fraction || !self.color.isEqual(color) else { return }
+        self.fraction = fraction
         self.color = color
         self.needsDisplay = true
     }

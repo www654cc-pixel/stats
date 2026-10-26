@@ -30,6 +30,16 @@ opens a wide overview panel (`Popup` in `Stats/Views/CombinedView.swift`).
   tooltip (via libproc `proc_pid_rusage`, not `top`).
 - **Proxy panel** (`Stats/Views/ProxyPortal.swift`): mihomo REST API at
   `127.0.0.1:9090`, node switching, latency, live speed. Auto-hides when unreachable.
+- **China holiday calendar** (`Stats/Views/ChinaHolidays.swift` +
+  `CalendarPortal.swift`): the month grid marks statutory days off and shifted
+  workdays from the State Council schedule — 放假 days get a red 休 badge (the
+  festival name on the first day of the run), 补班 days a 班 one and a workday
+  digit colour. The card's footer keeps a countdown to the next stretch of days
+  off on the right ("距中秋节 13 天", "国庆节 剩 3 天" while it runs) and shows
+  nothing while the schedule is unknown. 2024-2026 are embedded in the binary;
+  any other year is fetched on demand from the holiday-cn dataset (jsDelivr
+  mirror, raw GitHub fallback) and cached in
+  `~/Library/Application Support/Stats/china-holidays/`.
 - **Cross-module snapshots**: modules expose latest values to the Stats app target via
   protocols in `Kit/module/portal.swift` (`CombinedCPUPortal`, `CombinedRAMPortal`,
   `CombinedSensorsPortal` + `PowerFlowReading`). The Stats app target does NOT link

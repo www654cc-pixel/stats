@@ -12,7 +12,7 @@
 import Cocoa
 import Kit
 
-class ApplicationSettings: NSStackView {
+class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     private var updateIntervalValue: String {
         Store.shared.string(key: "update-interval", defaultValue: AppUpdateInterval.silent.rawValue)
     }
@@ -65,6 +65,7 @@ class ApplicationSettings: NSStackView {
     private var remoteUpdatesBtn: NSSwitch?
     
     private var combinedModulesView: PreferencesSection?
+    private var stocksField: NSTextField?
     private var fanHelperView: PreferencesSection?
     private var remoteView: PreferencesSection?
     
@@ -128,6 +129,20 @@ class ApplicationSettings: NSStackView {
             ))
         ]))
         
+        let stocksField = NSTextField()
+        stocksField.stringValue = Store.shared.string(key: StockPortal.configurationKey, defaultValue: "")
+        stocksField.placeholderString = "sh600519=1468,hk00700=550,usAAPL=240"
+        stocksField.toolTip = localizedString("Stocks configuration hint")
+        stocksField.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        stocksField.isEditable = true
+        stocksField.isSelectable = true
+        stocksField.usesSingleLineMode = true
+        stocksField.maximumNumberOfLines = 1
+        stocksField.focusRingType = .none
+        stocksField.delegate = self
+        stocksField.widthAnchor.constraint(equalToConstant: 285).isActive = true
+        self.stocksField = stocksField
+
         self.combinedModulesView = PreferencesSection([
             PreferencesRow(localizedString("Combined modules"), component: switchView(
                 action: #selector(self.toggleCombinedModules),
@@ -150,7 +165,8 @@ class ApplicationSettings: NSStackView {
             PreferencesRow(localizedString("Single icon"), component: switchView(
                 action: #selector(self.toggleCombinedModulesIcon),
                 state: self.combinedModulesIcon
-            ))
+            )),
+            PreferencesRow(localizedString("Stocks portfolio"), component: stocksField)
         ])
         scrollView.stackView.addArrangedSubview(self.combinedModulesView!)
         self.combinedModulesView?.setRowVisibility(1, newState: self.combinedModulesState)
@@ -158,6 +174,7 @@ class ApplicationSettings: NSStackView {
         self.combinedModulesView?.setRowVisibility(3, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState)
+        self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState)
         self.remoteControlBtn = switchView(
             action: #selector(self.toggleRemoteControlState),
             state: SystemStats.shared.control
@@ -376,7 +393,14 @@ class ApplicationSettings: NSStackView {
         self.combinedModulesView?.setRowVisibility(3, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState)
+        self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState)
         NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: nil)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === self.stocksField else { return }
+        Store.shared.set(key: StockPortal.configurationKey, value: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        NotificationCenter.default.post(name: StockPortal.configurationDidChange, object: nil)
     }
     
     @objc private func toggleCombinedModulesSpacing(_ sender: NSMenuItem) {
