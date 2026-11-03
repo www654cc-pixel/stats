@@ -100,6 +100,9 @@ public class Portal: PortalWrapper, CombinedQuotaPortal {
     private var snapOpenCode5hResetAt: Date?
     private var snapOpenCodeWeekResetAt: Date?
     private var snapOpenCodeMonthResetAt: Date?
+    private var snapDeepSeek: QuotaBalanceReading?
+    private var snapDeepSeekErr: String?
+    private var snapDeepSeekUpdatedAt: Date?
 
     /// Set by the module so the dashboard can ask for an on-demand fetch.
     internal var refreshHandler: (() -> Void)?
@@ -165,6 +168,17 @@ public class Portal: PortalWrapper, CombinedQuotaPortal {
         self.snapKimiUpdatedAt = value.kimiUpdatedAt
         self.snapCodexUpdatedAt = value.codexUpdatedAt
         self.snapOpenCodeUpdatedAt = value.openCodeUpdatedAt
+        self.snapDeepSeekUpdatedAt = value.deepSeekUpdatedAt
+        self.snapDeepSeekErr = value.deepSeek?.error
+        if let d = value.deepSeek, let total = d.totalBalance {
+            self.snapDeepSeek = QuotaBalanceReading(
+                total: total, granted: d.grantedBalance, toppedUp: d.toppedUpBalance,
+                currency: d.currency, isAvailable: d.isAvailable,
+                todaySpend: d.todaySpend, monthSpend: d.monthSpend, trackingSince: d.spendTrackingSince
+            )
+        } else {
+            self.snapDeepSeek = nil
+        }
 
         // --- Kimi (5h + weekly) ---
         if let k = value.kimi {
@@ -311,6 +325,9 @@ public class Portal: PortalWrapper, CombinedQuotaPortal {
     public var openCodeFiveHourResetAt: Date? { self.snapOpenCode5hResetAt }
     public var openCodeWeeklyResetAt: Date? { self.snapOpenCodeWeekResetAt }
     public var openCodeMonthlyResetAt: Date? { self.snapOpenCodeMonthResetAt }
+    public var deepSeekBalance: QuotaBalanceReading? { self.snapDeepSeek }
+    public var deepSeekError: String? { self.snapDeepSeekErr }
+    public var deepSeekUpdatedAt: Date? { self.snapDeepSeekUpdatedAt }
 
     public func refreshQuota() {
         self.refreshHandler?()

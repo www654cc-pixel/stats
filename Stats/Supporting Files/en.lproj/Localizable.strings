@@ -601,6 +601,17 @@
 "Quota provider Kimi" = "Kimi";
 "Quota provider Codex" = "Codex";
 "Quota provider OpenCode" = "Go";
+"Quota provider DeepSeek" = "DeepSeek";
+"Quota provider DeepSeek short" = "DS";
+"Quota balance" = "Balance";
+"Quota balance value" = "%0 left";
+"Quota balance detail" = "Topped up %0 · Granted %1";
+"Quota balance granted short" = "Granted %0";
+"Quota balance unavailable" = "Unavailable";
+"Quota spend" = "Spend";
+"Quota spend today" = "Today %0";
+"Quota spend month" = "Month %0";
+"Quota spend note" = "Estimated from balance changes since %0 (top-ups excluded)";
 "Stocks portfolio" = "Portfolio";
 "Stocks empty" = "No holdings configured. Use the gear icon and enter symbol=cost, separated by commas.";
 "Stocks configure" = "Configure holdings";

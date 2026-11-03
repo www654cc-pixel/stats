@@ -116,9 +116,51 @@ public protocol CombinedQuotaPortal: AnyObject {
     var openCodeFiveHourResetAt: Date? { get }
     var openCodeWeeklyResetAt: Date? { get }
     var openCodeMonthlyResetAt: Date? { get }
+    // DeepSeek: a prepaid money balance, not a windowed quota. nil until a key
+    // is found and the balance endpoint answered once.
+    var deepSeekBalance: QuotaBalanceReading? { get }
+    var deepSeekError: String? { get }
+    var deepSeekUpdatedAt: Date? { get }
     /// Ask the module for a fresh fetch (throttled + de-duplicated by the module).
     /// Called when the overview panel opens, so what you see is what was just read.
     func refreshQuota()
+}
+
+// pay-as-you-go balance snapshot (amounts in `currency`, e.g. "CNY")
+public struct QuotaBalanceReading {
+    public var total: Double
+    public var granted: Double?
+    public var toppedUp: Double?
+    public var currency: String?
+    public var isAvailable: Bool?
+    // locally estimated from balance decreases; nil when not tracked
+    public var todaySpend: Double?
+    public var monthSpend: Double?
+    public var trackingSince: Date?
+
+    public init(total: Double, granted: Double?, toppedUp: Double?, currency: String?, isAvailable: Bool?,
+                todaySpend: Double? = nil, monthSpend: Double? = nil, trackingSince: Date? = nil) {
+        self.total = total
+        self.granted = granted
+        self.toppedUp = toppedUp
+        self.currency = currency
+        self.isAvailable = isAvailable
+        self.todaySpend = todaySpend
+        self.monthSpend = monthSpend
+        self.trackingSince = trackingSince
+    }
+
+    public var currencySymbol: String {
+        switch self.currency {
+        case "CNY": return "¥"
+        case "USD": return "$"
+        default: return self.currency.map { "\($0) " } ?? ""
+        }
+    }
+
+    public func format(_ amount: Double) -> String {
+        "\(self.currencySymbol)\(String(format: "%.2f", amount))"
+    }
 }
 
 // one timezone entry for the combined overview's single-line clock row

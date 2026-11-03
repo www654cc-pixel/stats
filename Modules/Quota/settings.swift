@@ -11,6 +11,8 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
     private var kimiApiKey: String = ""
     private var enableCodexState: Bool = true
     private var enableOpenCodeState: Bool = true
+    private var enableDeepSeekState: Bool = true
+    private var deepSeekApiKey: String = ""
     private var updateIntervalValue: Int = 1800
 
     public var callback: (() -> Void) = {}
@@ -24,6 +26,8 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
         self.kimiApiKey = Store.shared.string(key: "\(self.title)_kimiApiKey", defaultValue: "")
         self.enableCodexState = Store.shared.bool(key: "\(self.title)_enableCodex", defaultValue: true)
         self.enableOpenCodeState = Store.shared.bool(key: "\(self.title)_enableOpenCode", defaultValue: true)
+        self.enableDeepSeekState = Store.shared.bool(key: "\(self.title)_enableDeepSeek", defaultValue: true)
+        self.deepSeekApiKey = Store.shared.string(key: "\(self.title)_deepseekApiKey", defaultValue: "")
         self.updateIntervalValue = Store.shared.int(key: "\(self.title)_updateInterval", defaultValue: 1800)
 
         super.init(frame: NSRect.zero)
@@ -44,6 +48,11 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
                 id: "\(self.title)_kimiApiKey",
                 value: self.kimiApiKey,
                 placeholder: "Kimi API Key"
+            )),
+            PreferencesRow("DeepSeek API Key", component: self.inputField(
+                id: "\(self.title)_deepseekApiKey",
+                value: self.deepSeekApiKey,
+                placeholder: "留空则自动读取 CC Switch"
             ))
         ]))
 
@@ -55,6 +64,10 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
             PreferencesRow("启用 OpenCode Go 额度", component: switchView(
                 action: #selector(self.toggleOpenCode),
                 state: self.enableOpenCodeState
+            )),
+            PreferencesRow("启用 DeepSeek 余额", component: switchView(
+                action: #selector(self.toggleDeepSeek),
+                state: self.enableDeepSeekState
             )),
             PreferencesRow("刷新间隔", component: selectView(
                 action: #selector(self.changeUpdateInterval),
@@ -73,7 +86,9 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
             PreferencesRow("Codex 凭据来源",
                 component: label("自动读取 ~/.codex/auth.json")),
             PreferencesRow("OpenCode Go 凭据来源",
-                component: label("自动读取 ~/.local/share/opencode/auth.json"))
+                component: label("自动读取 ~/.local/share/opencode/auth.json")),
+            PreferencesRow("DeepSeek 凭据来源",
+                component: label("未填写时读取 ~/.cc-switch/cc-switch.db（只读）"))
         ]))
     }
 
@@ -104,10 +119,17 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        guard let field = obj.object as? NSTextField,
-              let id = field.identifier?.rawValue, id == "\(self.title)_kimiApiKey" else { return }
-        self.kimiApiKey = field.stringValue.trimmingCharacters(in: .whitespaces)
-        Store.shared.set(key: "\(self.title)_kimiApiKey", value: self.kimiApiKey)
+        guard let field = obj.object as? NSTextField, let id = field.identifier?.rawValue else { return }
+        let value = field.stringValue.trimmingCharacters(in: .whitespaces)
+        switch id {
+        case "\(self.title)_kimiApiKey":
+            self.kimiApiKey = value
+        case "\(self.title)_deepseekApiKey":
+            self.deepSeekApiKey = value
+        default:
+            return
+        }
+        Store.shared.set(key: id, value: value)
         self.callback()
     }
 
@@ -120,6 +142,12 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
     @objc private func toggleOpenCode(_ sender: NSSwitch) {
         self.enableOpenCodeState = sender.state == .on
         Store.shared.set(key: "\(self.title)_enableOpenCode", value: self.enableOpenCodeState)
+        self.callback()
+    }
+
+    @objc private func toggleDeepSeek(_ sender: NSSwitch) {
+        self.enableDeepSeekState = sender.state == .on
+        Store.shared.set(key: "\(self.title)_enableDeepSeek", value: self.enableDeepSeekState)
         self.callback()
     }
 

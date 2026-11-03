@@ -137,4 +137,88 @@ class KitTests: XCTestCase {
         let decoder = JSONDecoder()
         XCTAssertNoThrow(try decoder.decode(OpenCodeQuota.self, from: Data("{}".utf8)))
     }
+    // DeepSeek /user/balance: amounts are strings, one entry per currency.
+    func testDeepSeekBalanceParsesRealPayload() throws {
+        let json = """
+        {"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"19.54",\
+        "granted_balance":"0.00","topped_up_balance":"19.54"}]}
+        """
+        let b = try XCTUnwrap(DeepSeekBalance.parse(Data(json.utf8)))
+        XCTAssertEqual(b.isAvailable, true)
+        XCTAssertEqual(b.currency, "CNY")
+        XCTAssertEqual(try XCTUnwrap(b.totalBalance), 19.54, accuracy: 0.0001)
+        XCTAssertEqual(b.grantedBalance, 0)
+        XCTAssertEqual(try XCTUnwrap(b.toppedUpBalance), 19.54, accuracy: 0.0001)
+        XCTAssertTrue(b.hasBalance)
+    }
+
+    func testDeepSeekBalancePrefersCNYEntry() throws {
+        let json = """
+        {"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"1.00"},\
+        {"currency":"CNY","total_balance":"0.00"}]}
+        """
+        let b = try XCTUnwrap(DeepSeekBalance.parse(Data(json.utf8)))
+        XCTAssertEqual(b.currency, "CNY")
+        XCTAssertEqual(b.totalBalance, 0)
+        XCTAssertEqual(b.isAvailable, false)
+    }
+
+    func testDeepSeekBalanceRejectsPayloadWithoutBalance() throws {
+        XCTAssertNil(DeepSeekBalance.parse(Data("{}".utf8)))
+        XCTAssertNil(DeepSeekBalance.parse(Data("{\"balance_infos\":[]}".utf8)))
+        XCTAssertNil(DeepSeekBalance.parse(Data("{\"balance_infos\":[{\"currency\":\"CNY\"}]}".utf8)))
+        XCTAssertNoThrow(try JSONDecoder().decode(DeepSeekBalance.self, from: Data("{}".utf8)))
+    }
+    // DeepSeek spend is estimated from balance drops between readings.
+    private func shanghaiCalendar() -> Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return cal
+    }
+
+    private func date(_ s: String) -> Date {
+        let f = ISO8601DateFormatter()
+        return f.date(from: s)!
+    }
+
+    func testDeepSeekLedgerBooksDecreasesAndIgnoresTopUps() throws {
+        let cal = self.shanghaiCalendar()
+        var ledger = DeepSeekSpendLedger()
+        ledger.record(total: 20.00, currency: "CNY", at: self.date("2026-11-03T01:00:00Z"), calendar: cal)
+        XCTAssertEqual(ledger.spend(onDayOf: self.date("2026-11-03T01:00:00Z"), calendar: cal), 0)
+
+        ledger.record(total: 19.54, currency: "CNY", at: self.date("2026-11-03T02:00:00Z"), calendar: cal)
+        ledger.record(total: 50.00, currency: "CNY", at: self.date("2026-11-03T03:00:00Z"), calendar: cal) // top-up
+        ledger.record(total: 49.70, currency: "CNY", at: self.date("2026-11-03T04:00:00Z"), calendar: cal)
+        let today = ledger.spend(onDayOf: self.date("2026-11-03T05:00:00Z"), calendar: cal)
+        XCTAssertEqual(today, 0.76, accuracy: 0.0001)
+    }
+
+    func testDeepSeekLedgerSplitsDaysAndSumsMonth() throws {
+        let cal = self.shanghaiCalendar()
+        var ledger = DeepSeekSpendLedger()
+        ledger.record(total: 10.00, currency: "CNY", at: self.date("2026-10-31T10:00:00Z"), calendar: cal)
+        ledger.record(total: 9.00, currency: "CNY", at: self.date("2026-10-31T12:00:00Z"), calendar: cal)  // Oct 31 local
+        ledger.record(total: 8.50, currency: "CNY", at: self.date("2026-10-31T17:00:00Z"), calendar: cal)  // Nov 1 01:00 local
+        ledger.record(total: 8.00, currency: "CNY", at: self.date("2026-11-03T02:00:00Z"), calendar: cal)
+        let now = self.date("2026-11-03T03:00:00Z")
+        XCTAssertEqual(ledger.spend(onDayOf: now, calendar: cal), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(ledger.spend(inMonthOf: now, calendar: cal), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(ledger.spend(inMonthOf: self.date("2026-10-31T12:00:00Z"), calendar: cal), 1.0, accuracy: 0.0001)
+    }
+
+    func testDeepSeekLedgerResetsOnCurrencyChangeAndRoundTrips() throws {
+        let cal = self.shanghaiCalendar()
+        var ledger = DeepSeekSpendLedger()
+        ledger.record(total: 10, currency: "CNY", at: self.date("2026-11-03T01:00:00Z"), calendar: cal)
+        ledger.record(total: 9, currency: "CNY", at: self.date("2026-11-03T02:00:00Z"), calendar: cal)
+        ledger.record(total: 3, currency: "USD", at: self.date("2026-11-03T03:00:00Z"), calendar: cal)
+        XCTAssertEqual(ledger.spend(onDayOf: self.date("2026-11-03T03:00:00Z"), calendar: cal), 0)
+        XCTAssertEqual(ledger.trackingSince, self.date("2026-11-03T03:00:00Z"))
+
+        let data = try JSONEncoder().encode(ledger)
+        let back = try JSONDecoder().decode(DeepSeekSpendLedger.self, from: data)
+        XCTAssertEqual(back.lastTotal, 3)
+        XCTAssertEqual(back.lastCurrency, "USD")
+    }
 }

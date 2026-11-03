@@ -663,6 +663,10 @@ private class InfoStrip: NSStackView {
     private var quotaSource: CombinedQuotaPortal?
     private var providerRows: [QuotaProviderRow] = []
     private var quotaGroups: [QuotaGroupView] = []
+    // DeepSeek is a money balance, not a windowed quota, so it gets its own
+    // views below the percent providers in both layouts.
+    private let balanceRow = QuotaBalanceRow()
+    private let balanceGroup = QuotaBalanceGroup()
     private var groupedBox: NSStackView?
     private var quotaBox: NSStackView?
     private var quotaSection: NSStackView?
@@ -770,6 +774,7 @@ private class InfoStrip: NSStackView {
             self.providerRows.append(row)
             q.addArrangedSubview(row)
         }
+        q.addArrangedSubview(self.balanceRow)
         quotaSection.addArrangedSubview(q)
         // Dashboard layout: three full-width provider blocks. The narrower
         // card sits beside the stock portfolio, so a vertical list preserves
@@ -783,14 +788,14 @@ private class InfoStrip: NSStackView {
             let titles = provider == .openCode ? windowTitles : Array(windowTitles.prefix(2))
             self.quotaGroups.append(QuotaGroupView(providerLabel: provider.label, windowTitles: titles))
         }
-        let gridBox = NSStackView(views: self.quotaGroups)
+        let gridBox = NSStackView(views: self.quotaGroups + [self.balanceGroup])
         gridBox.orientation = .vertical
         gridBox.alignment = .width
         gridBox.distribution = .fill
         gridBox.spacing = 7
         // A vertical stack can otherwise keep each group's 152pt intrinsic
         // width inside the pinned 263pt content area, collapsing every bar to 0.
-        self.quotaGroups.forEach { group in
+        (self.quotaGroups + [self.balanceGroup]).forEach { group in
             group.widthAnchor.constraint(equalTo: gridBox.widthAnchor).isActive = true
         }
         gridBox.isHidden = true
@@ -917,16 +922,20 @@ private class InfoStrip: NSStackView {
         // quota (left)
         if let q = self.quotaSource {
             self.quotaSection?.isHidden = false
+            let balanceNote = InfoStrip.staleNote(error: q.deepSeekError, updatedAt: q.deepSeekUpdatedAt)
             if self.sidebarMode {
                 InfoStrip.applyGrouped(quota: q, to: self.quotaGroups)
+                self.balanceGroup.set(balance: q.deepSeekBalance, error: q.deepSeekError, note: balanceNote)
             } else {
                 InfoStrip.apply(quota: q, to: self.providerRows)
+                self.balanceRow.set(balance: q.deepSeekBalance, error: q.deepSeekError, note: balanceNote)
             }
             // Compact strip height scales with the visible provider rows so
             // seven data points can never clip again; the sidebar (dashboard)
             // keeps its fixed tall context height managed by setWidth.
             if !self.sidebarMode {
-                let visible = max(self.providerRows.filter { !$0.isHidden }.count, 1)
+                let visible = max(self.providerRows.filter { !$0.isHidden }.count
+                                  + (self.balanceRow.isHidden ? 0 : 1), 1)
                 self.heightConstraint?.constant = QuotaRowMetrics.stripHeight(visibleRows: visible)
             }
         } else {
@@ -1112,6 +1121,29 @@ private class InfoStrip: NSStackView {
         if pct > 50 { return Design.good }
         if pct >= 20 { return Design.warn }
         return Design.critical
+    }
+
+    /// Money balance colour: red once the provider refuses calls or the
+    /// balance is gone, orange when it is running low.
+    static func balanceColor(_ b: QuotaBalanceReading) -> NSColor {
+        if b.isAvailable == false || b.total <= 0 { return Design.critical }
+        if b.total < 10 { return Design.warn }
+        return Design.good
+    }
+
+    static func spendTooltip(_ b: QuotaBalanceReading) -> String {
+        let since = b.trackingSince.map { shortDateText($0) } ?? "—"
+        return localizedString("Quota spend note", since)
+    }
+
+    static func balanceTooltip(_ b: QuotaBalanceReading, note: String?) -> String {
+        let detail = localizedString(
+            "Quota balance detail",
+            b.format(b.toppedUp ?? b.total),
+            b.format(b.granted ?? 0)
+        )
+        guard let note else { return detail }
+        return "\(detail)\n\(note)"
     }
 }
 
@@ -1629,6 +1661,159 @@ private class QuotaProviderRow: NSStackView {
                 slot.reset.stringValue = ""
             }
         }
+    }
+}
+
+// MARK: - DeepSeek balance (money, not percent)
+
+// Dashboard block: provider title, then one line "余额  ¥19.54   充值 ¥19.54".
+// Hidden while no key is found; an error with no kept value shows a red "!".
+private class QuotaBalanceGroup: NSStackView {
+    private let valueField = NSTextField(labelWithString: "—")
+    private let detailField = NSTextField(labelWithString: "")
+    private let spendLine = NSStackView()
+    private let todayField = NSTextField(labelWithString: "—")
+    private let monthField = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        self.orientation = .vertical
+        self.alignment = .width
+        self.distribution = .fill
+        self.spacing = 3
+
+        let title = NSTextField(labelWithString: localizedString("Quota provider DeepSeek"))
+        title.font = .systemFont(ofSize: 11, weight: .semibold)
+        title.textColor = .labelColor
+        title.setContentHuggingPriority(.required, for: .vertical)
+        self.addArrangedSubview(title)
+
+        let line = NSStackView()
+        line.orientation = .horizontal
+        line.distribution = .fill
+        line.alignment = .centerY
+        line.spacing = 8
+
+        let label = NSTextField(labelWithString: localizedString("Quota balance"))
+        label.font = Design.labelFont
+        label.textColor = Design.secondaryTextColor
+        label.widthAnchor.constraint(equalToConstant: 34).isActive = true
+
+        self.valueField.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        self.detailField.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+        self.detailField.textColor = Design.mutedTextColor
+        self.detailField.alignment = .right
+        self.detailField.lineBreakMode = .byTruncatingTail
+
+        line.addArrangedSubview(label)
+        line.addArrangedSubview(self.valueField)
+        line.addArrangedSubview(NSView())
+        line.addArrangedSubview(self.detailField)
+        line.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        self.addArrangedSubview(line)
+        line.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
+
+        // "消费  今日 ¥0.83        本月 ¥5.20" — estimated from balance drops
+        self.spendLine.orientation = .horizontal
+        self.spendLine.distribution = .fill
+        self.spendLine.alignment = .centerY
+        self.spendLine.spacing = 8
+        let spendLabel = NSTextField(labelWithString: localizedString("Quota spend"))
+        spendLabel.font = Design.labelFont
+        spendLabel.textColor = Design.secondaryTextColor
+        spendLabel.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        self.todayField.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        self.todayField.textColor = .labelColor
+        self.monthField.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+        self.monthField.textColor = Design.mutedTextColor
+        self.monthField.alignment = .right
+        self.spendLine.addArrangedSubview(spendLabel)
+        self.spendLine.addArrangedSubview(self.todayField)
+        self.spendLine.addArrangedSubview(NSView())
+        self.spendLine.addArrangedSubview(self.monthField)
+        self.spendLine.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        self.addArrangedSubview(self.spendLine)
+        self.spendLine.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
+        self.spendLine.isHidden = true
+        self.isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(balance: QuotaBalanceReading?, error: String?, note: String?) {
+        guard let b = balance else {
+            self.isHidden = error?.isEmpty ?? true
+            setTextIfChanged(self.valueField, "!")
+            self.valueField.textColor = .systemRed
+            self.valueField.toolTip = error
+            setTextIfChanged(self.detailField, "")
+            self.spendLine.isHidden = true
+            return
+        }
+        self.isHidden = false
+        if let today = b.todaySpend {
+            self.spendLine.isHidden = false
+            setTextIfChanged(self.todayField, localizedString("Quota spend today", b.format(today)))
+            setTextIfChanged(self.monthField, localizedString("Quota spend month", b.format(b.monthSpend ?? today)))
+            let tip = InfoStrip.spendTooltip(b)
+            self.todayField.toolTip = tip
+            self.monthField.toolTip = tip
+        } else {
+            self.spendLine.isHidden = true
+        }
+        setTextIfChanged(self.valueField, b.format(b.total))
+        self.valueField.textColor = InfoStrip.balanceColor(b)
+        self.valueField.toolTip = InfoStrip.balanceTooltip(b, note: note)
+        let granted = b.granted ?? 0
+        setTextIfChanged(self.detailField, granted > 0
+            ? localizedString("Quota balance granted short", b.format(granted))
+            : (b.isAvailable == false ? localizedString("Quota balance unavailable") : ""))
+    }
+}
+
+// Compact strip row: provider label + balance text, same height as a
+// percent provider row so QuotaRowMetrics.stripHeight stays correct.
+private class QuotaBalanceRow: NSStackView {
+    private let valueField = NSTextField(labelWithString: "—")
+
+    init() {
+        super.init(frame: .zero)
+        self.orientation = .horizontal
+        self.alignment = .centerY
+        self.spacing = 6
+
+        let label = NSTextField(labelWithString: localizedString("Quota provider DeepSeek short"))
+        label.font = Design.subFont
+        label.textColor = Design.secondaryTextColor
+        label.lineBreakMode = .byTruncatingTail
+        label.widthAnchor.constraint(equalToConstant: QuotaProviderRow.labelWidth).isActive = true
+
+        self.valueField.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        self.addArrangedSubview(label)
+        self.addArrangedSubview(self.valueField)
+        self.addArrangedSubview(NSView())
+        self.heightAnchor.constraint(equalToConstant: QuotaRowMetrics.rowHeight).isActive = true
+        self.isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(balance: QuotaBalanceReading?, error: String?, note: String?) {
+        guard let b = balance else {
+            self.isHidden = error?.isEmpty ?? true
+            setTextIfChanged(self.valueField, "!")
+            self.valueField.textColor = .systemRed
+            self.valueField.toolTip = error
+            return
+        }
+        self.isHidden = false
+        var text = localizedString("Quota balance value", b.format(b.total))
+        if let today = b.todaySpend {
+            text += " · " + localizedString("Quota spend today", b.format(today))
+        }
+        setTextIfChanged(self.valueField, text)
+        self.valueField.textColor = InfoStrip.balanceColor(b)
+        self.valueField.toolTip = InfoStrip.balanceTooltip(b, note: note)
     }
 }
 

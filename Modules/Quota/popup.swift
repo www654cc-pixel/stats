@@ -18,6 +18,9 @@ internal class Popup: PopupWrapper {
     private var openCodeRollingField: NSTextField?
     private var openCodeWeeklyField: NSTextField?
     private var openCodeMonthlyField: NSTextField?
+    private var deepSeekBalanceField: NSTextField?
+    private var deepSeekDetailField: NSTextField?
+    private var deepSeekSpendField: NSTextField?
     private var updatedField: NSTextField?
     private var errorField: NSTextField?
 
@@ -61,6 +64,9 @@ internal class Popup: PopupWrapper {
         self.openCodeRollingField = self.valueField()
         self.openCodeWeeklyField = self.valueField()
         self.openCodeMonthlyField = self.valueField()
+        self.deepSeekBalanceField = self.valueField()
+        self.deepSeekDetailField = self.valueField()
+        self.deepSeekSpendField = self.valueField()
         self.updatedField = self.valueField()
         self.errorField = NSTextField(wrappingLabelWithString: "")
         self.errorField?.font = NSFont.systemFont(ofSize: 11, weight: .regular)
@@ -88,6 +94,12 @@ internal class Popup: PopupWrapper {
             PreferencesRow("OpenCode Go · 月剩余", component: self.openCodeMonthlyField!)
         ])
 
+        let deepSeek = PreferencesSection([
+            PreferencesRow("DeepSeek · 余额", component: self.deepSeekBalanceField!),
+            PreferencesRow("DeepSeek · 充值 / 赠送", component: self.deepSeekDetailField!),
+            PreferencesRow("DeepSeek · 今日 / 本月消费", component: self.deepSeekSpendField!)
+        ])
+
         let meta = PreferencesSection([
             PreferencesRow("最近更新", component: self.updatedField!)
         ])
@@ -95,6 +107,7 @@ internal class Popup: PopupWrapper {
         self.addArrangedSubview(kimi)
         self.addArrangedSubview(codex)
         self.addArrangedSubview(openCode)
+        self.addArrangedSubview(deepSeek)
         self.addArrangedSubview(meta)
         self.addArrangedSubview(self.errorField!)
     }
@@ -172,6 +185,24 @@ internal class Popup: PopupWrapper {
             self.openCodeRollingField?.stringValue = "未配置"
             self.openCodeWeeklyField?.stringValue = "—"
             self.openCodeMonthlyField?.stringValue = "—"
+        }
+
+        if let d = value.deepSeek, let total = d.totalBalance {
+            let sym = d.currency == "USD" ? "$" : "¥"
+            func fmt(_ v: Double?) -> String { v.map { "\(sym)\(String(format: "%.2f", $0))" } ?? "—" }
+            self.deepSeekBalanceField?.stringValue = fmt(total) + (d.isAvailable == false ? "  (不可用)" : "")
+            self.deepSeekDetailField?.stringValue = "\(fmt(d.toppedUpBalance)) / \(fmt(d.grantedBalance))"
+            self.deepSeekSpendField?.stringValue = d.todaySpend != nil
+                ? "\(fmt(d.todaySpend)) / \(fmt(d.monthSpend))"
+                : "—"
+        } else if let e = value.deepSeek?.error, !e.isEmpty {
+            self.deepSeekBalanceField?.stringValue = e
+            self.deepSeekDetailField?.stringValue = "—"
+            self.deepSeekSpendField?.stringValue = "—"
+        } else {
+            self.deepSeekBalanceField?.stringValue = "未配置"
+            self.deepSeekDetailField?.stringValue = "—"
+            self.deepSeekSpendField?.stringValue = "—"
         }
 
         if let updated = value.updatedAt {

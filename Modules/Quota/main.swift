@@ -2,8 +2,9 @@
 //  main.swift
 //  Quota
 //
-//  Quota module for Stats: shows Kimi For Coding plan quota and Codex
-//  (ChatGPT) subscription quota in the menu bar + popup.
+//  Quota module for Stats: shows Kimi For Coding plan quota, Codex
+//  (ChatGPT) subscription quota, OpenCode Go usage and the DeepSeek API
+//  balance in the menu bar + popup.
 //
 
 import Cocoa
@@ -79,7 +80,7 @@ public class Quota: Module {
         self.popupView.loadCallback(value)
         self.portalView.loadCallback(value)
 
-        // Compact menu-bar text widget: "K35% C88% G97%" (remaining %).
+        // Compact menu-bar text widget: "K35% C88% G97% D¥19" (remaining % / balance).
         var parts: [String] = []
         if let k = value.kimi, let p = k.fiveHourRemainingPct {
             parts.append("K\(Int(p.rounded()))%")
@@ -89,6 +90,9 @@ public class Quota: Module {
         }
         if let o = value.openCode, let p = o.weeklyRemainingPct ?? o.monthlyRemainingPct {
             parts.append("G\(Int(p.rounded()))%")
+        }
+        if let d = value.deepSeek, let total = d.totalBalance {
+            parts.append("D\(d.currency == "USD" ? "$" : "¥")\(Int(total.rounded(.down)))")
         }
         let text = parts.isEmpty ? "—" : parts.joined(separator: " ")
 

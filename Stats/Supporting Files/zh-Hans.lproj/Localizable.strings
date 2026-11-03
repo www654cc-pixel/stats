@@ -598,6 +598,17 @@
 "Quota provider Kimi" = "Kimi";
 "Quota provider Codex" = "Codex";
 "Quota provider OpenCode" = "Go";
+"Quota provider DeepSeek" = "DeepSeek";
+"Quota provider DeepSeek short" = "DS";
+"Quota balance" = "余额";
+"Quota balance value" = "余额 %0";
+"Quota balance detail" = "充值 %0 · 赠送 %1";
+"Quota balance granted short" = "含赠送 %0";
+"Quota balance unavailable" = "不可用";
+"Quota spend" = "消费";
+"Quota spend today" = "今日 %0";
+"Quota spend month" = "本月 %0";
+"Quota spend note" = "根据余额变化估算，自 %0 起统计（充值不计入）";
 "Stocks portfolio" = "持仓行情";
 "Stocks empty" = "尚未配置持仓。点击右上角齿轮，按“代码=成本价”填写，多个持仓用逗号分隔。";
 "Stocks configure" = "配置持仓";

@@ -14,6 +14,9 @@
 //  OpenCode Go (verified 2026-09-08):
 //    GET https://opencode.ai/zen/go/v1/usage
 //            -> usage.{rolling|weekly|monthly}.{percent,resetsAt} (服务端已算好已用%)
+//  DeepSeek (verified 2026-11-03, same endpoint CC Switch's "balance" template uses):
+//    GET https://api.deepseek.com/user/balance
+//            -> is_available + balance_infos[].{currency,total_balance,granted_balance,topped_up_balance}
 //
 
 import Cocoa
@@ -159,14 +162,135 @@ public struct OpenCodeQuota: Codable {
     }
 }
 
+// MARK: - DeepSeek (pay-as-you-go balance)
+//
+// Unlike the plan providers above, DeepSeek has no windows or percentages —
+// only a prepaid money balance. Amounts arrive as STRINGS ("19.54") and one
+// entry per currency; is_available == false means the balance can no longer
+// cover API calls. The key is read from CC Switch's provider store (see
+// QuotaReader.readCCSwitchDeepSeekKey) unless overridden in Settings.
+
+public struct DeepSeekBalance: Codable {
+    public var isAvailable: Bool?
+    public var currency: String?
+    public var totalBalance: Double?
+    public var grantedBalance: Double?
+    public var toppedUpBalance: Double?
+    // Derived locally from balance snapshots (see DeepSeekSpendLedger) — the
+    // API has no usage endpoint. nil until the ledger has a baseline.
+    public var todaySpend: Double?
+    public var monthSpend: Double?
+    public var spendTrackingSince: Date?
+    public var error: String?
+
+    public init(
+        isAvailable: Bool? = nil,
+        currency: String? = nil,
+        totalBalance: Double? = nil,
+        grantedBalance: Double? = nil,
+        toppedUpBalance: Double? = nil,
+        error: String? = nil
+    ) {
+        self.isAvailable = isAvailable
+        self.currency = currency
+        self.totalBalance = totalBalance
+        self.grantedBalance = grantedBalance
+        self.toppedUpBalance = toppedUpBalance
+        self.error = error
+    }
+
+    public var hasBalance: Bool { self.totalBalance != nil }
+
+    /// Parses the /user/balance payload. Prefers the CNY entry (the account
+    /// currency for mainland accounts), else the first entry. Returns nil when
+    /// the payload carries no usable balance.
+    public static func parse(_ data: Data) -> DeepSeekBalance? {
+        guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let infos = dict["balance_infos"] as? [[String: Any]], !infos.isEmpty else {
+            return nil
+        }
+        let info = infos.first { ($0["currency"] as? String) == "CNY" } ?? infos[0]
+        func amount(_ key: String) -> Double? {
+            if let s = info[key] as? String { return Double(s) }
+            return (info[key] as? NSNumber)?.doubleValue
+        }
+        guard let total = amount("total_balance") else { return nil }
+        return DeepSeekBalance(
+            isAvailable: dict["is_available"] as? Bool,
+            currency: info["currency"] as? String,
+            totalBalance: total,
+            grantedBalance: amount("granted_balance"),
+            toppedUpBalance: amount("topped_up_balance")
+        )
+    }
+}
+
+/// Local spend estimate for DeepSeek. The API only exposes the CURRENT balance,
+/// so every successful read is diffed against the previous one: a decrease is
+/// spend (booked on the day of the newer reading), an increase is a top-up and
+/// is not counted. Accuracy follows the poll interval — a top-up and spend
+/// inside the same gap net out — and spend while Stats was not running lands
+/// on the first reading after launch.
+public struct DeepSeekSpendLedger: Codable {
+    public var lastTotal: Double?
+    public var lastCurrency: String?
+    public var trackingSince: Date?
+    public var daily: [String: Double] = [:]   // "yyyy-MM-dd" (local) -> spend
+
+    /// Days kept: enough for the current and the previous month.
+    static let retentionDays = 62
+
+    public init() {}
+
+    public mutating func record(total: Double, currency: String?, at date: Date, calendar: Calendar = .current) {
+        if let last = self.lastTotal, self.lastCurrency == currency {
+            // Amounts are cents; round so float noise never books ¥0.0000001.
+            let delta = ((last - total) * 100).rounded() / 100
+            if delta > 0 {
+                let key = Self.dayKey(date, calendar: calendar)
+                self.daily[key, default: 0] += delta
+            }
+        } else {
+            // First reading, or the account currency changed: new baseline.
+            self.trackingSince = date
+            self.daily = [:]
+        }
+        self.lastTotal = total
+        self.lastCurrency = currency
+        self.prune(now: date, calendar: calendar)
+    }
+
+    public func spend(onDayOf date: Date, calendar: Calendar = .current) -> Double {
+        self.daily[Self.dayKey(date, calendar: calendar)] ?? 0
+    }
+
+    public func spend(inMonthOf date: Date, calendar: Calendar = .current) -> Double {
+        let prefix = String(Self.dayKey(date, calendar: calendar).prefix(7)) // "yyyy-MM"
+        return self.daily.filter { $0.key.hasPrefix(prefix) }.reduce(0) { $0 + $1.value }
+    }
+
+    private mutating func prune(now: Date, calendar: Calendar) {
+        guard let cutoff = calendar.date(byAdding: .day, value: -Self.retentionDays, to: now) else { return }
+        let cutoffKey = Self.dayKey(cutoff, calendar: calendar)
+        self.daily = self.daily.filter { $0.key >= cutoffKey }
+    }
+
+    static func dayKey(_ date: Date, calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+}
+
 public struct QuotaData: Codable {
     var kimi: KimiQuota?
     var codex: CodexQuota?
     var openCode: OpenCodeQuota?
+    var deepSeek: DeepSeekBalance?
     var updatedAt: Date?             // last read ATTEMPT
     var kimiUpdatedAt: Date?         // last time `kimi` actually came from the API
     var codexUpdatedAt: Date?        // last time `codex.windows` actually came from the API
     var openCodeUpdatedAt: Date?     // last time `openCode` actually came from the API
+    var deepSeekUpdatedAt: Date?     // last time `deepSeek` actually came from the API
     var kimiError: String?
     var error: String?
 }
@@ -239,6 +363,7 @@ public class QuotaReader: Reader<QuotaData> {
         var kimiErr: String?
         var codex: CodexQuota?
         var openCode: OpenCodeQuota?
+        var deepSeek: DeepSeekBalance?
 
         group.enter()
         self.fetchKimi { q, err in
@@ -256,6 +381,12 @@ public class QuotaReader: Reader<QuotaData> {
         group.enter()
         self.fetchOpenCode { o in
             openCode = o
+            group.leave()
+        }
+
+        group.enter()
+        self.fetchDeepSeek { d in
+            deepSeek = d
             group.leave()
         }
 
@@ -309,15 +440,40 @@ public class QuotaReader: Reader<QuotaData> {
                 data.openCode = openCode
             }
 
-            if data.kimi == nil, data.codex?.windows.isEmpty ?? true, !(data.openCode?.hasAnyWindow ?? false) {
-                data.error = kimiErr ?? data.codex?.error ?? data.openCode?.error
+            // DeepSeek: book the balance change, then the keep-last-good rule.
+            if var fresh = deepSeek, let total = fresh.totalBalance {
+                let now = data.updatedAt ?? Date()
+                var ledger = self.loadDeepSeekLedger()
+                ledger.record(total: total, currency: fresh.currency, at: now)
+                self.saveDeepSeekLedger(ledger)
+                fresh.todaySpend = ledger.spend(onDayOf: now)
+                fresh.monthSpend = ledger.spend(inMonthOf: now)
+                fresh.spendTrackingSince = ledger.trackingSince
+                deepSeek = fresh
+            }
+            if let deepSeek, deepSeek.hasBalance {
+                data.deepSeek = deepSeek
+                data.deepSeekUpdatedAt = data.updatedAt
+            } else if let old = previous?.deepSeek, old.hasBalance {
+                var merged = old
+                merged.error = deepSeek?.error
+                data.deepSeek = merged
+                data.deepSeekUpdatedAt = previous?.deepSeekUpdatedAt
+            } else {
+                data.deepSeek = deepSeek
+            }
+
+            if data.kimi == nil, data.codex?.windows.isEmpty ?? true, !(data.openCode?.hasAnyWindow ?? false),
+               !(data.deepSeek?.hasBalance ?? false) {
+                data.error = kimiErr ?? data.codex?.error ?? data.openCode?.error ?? data.deepSeek?.error
             }
             self.callback(data)
 
             // Reader's own DB write is throttled to interval*10 (5h at a 30-minute
             // interval), which would leave a cold launch showing "—". Persist every
             // successful round so a restart starts from the last known numbers.
-            if kimi != nil || !(codex?.windows.isEmpty ?? true) || (openCode?.hasAnyWindow ?? false) {
+            if kimi != nil || !(codex?.windows.isEmpty ?? true) || (openCode?.hasAnyWindow ?? false)
+                || (deepSeek?.hasBalance ?? false) {
                 self.save(data)
             }
         }
@@ -632,6 +788,112 @@ public class QuotaReader: Reader<QuotaData> {
                 result.error = "OpenCode 未返回任何额度窗口"
             }
             completion(result)
+        }.resume()
+    }
+
+    // MARK: DeepSeek balance
+
+    /// Settings override first, then CC Switch's provider store. CC Switch owns
+    /// the database — it is opened read-only and never written.
+    private func deepSeekKey() -> String? {
+        let manual = Store.shared.string(key: "\(self.title)_deepseekApiKey", defaultValue: "")
+            .trimmingCharacters(in: .whitespaces)
+        if !manual.isEmpty { return manual }
+        return self.readCCSwitchDeepSeekKey()
+    }
+
+    /// Finds the DeepSeek provider in ~/.cc-switch/cc-switch.db by its base URL
+    /// (any app type), preferring the one currently active. The Stats target
+    /// does not link SQLite, so this shells out to the system sqlite3 binary.
+    private func readCCSwitchDeepSeekKey() -> String? {
+        let db = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".cc-switch/cc-switch.db")
+        guard FileManager.default.isReadableFile(atPath: db.path) else { return nil }
+        let sql = """
+            SELECT COALESCE(
+                json_extract(settings_config, '$.env.ANTHROPIC_AUTH_TOKEN'),
+                json_extract(settings_config, '$.env.ANTHROPIC_API_KEY'),
+                json_extract(settings_config, '$.env.OPENAI_API_KEY'),
+                json_extract(settings_config, '$.auth.OPENAI_API_KEY'),
+                json_extract(settings_config, '$.apiKey'))
+            FROM providers
+            WHERE settings_config LIKE '%api.deepseek.com%'
+            ORDER BY is_current DESC
+            LIMIT 1;
+            """
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        proc.arguments = ["-readonly", "-cmd", ".timeout 2000", db.path, sql]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do { try proc.run() } catch { return nil }
+        let out = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0,
+              let key = String(data: out, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else {
+            return nil
+        }
+        return key
+    }
+
+    private var deepSeekLedgerKey: String { "\(self.title)_deepseekSpendLedger" }
+
+    private func loadDeepSeekLedger() -> DeepSeekSpendLedger {
+        let raw = Store.shared.string(key: self.deepSeekLedgerKey, defaultValue: "")
+        guard !raw.isEmpty, let ledger = try? JSONDecoder().decode(DeepSeekSpendLedger.self, from: Data(raw.utf8)) else {
+            return DeepSeekSpendLedger()
+        }
+        return ledger
+    }
+
+    private func saveDeepSeekLedger(_ ledger: DeepSeekSpendLedger) {
+        guard let data = try? JSONEncoder().encode(ledger), let raw = String(data: data, encoding: .utf8) else { return }
+        Store.shared.set(key: self.deepSeekLedgerKey, value: raw)
+    }
+
+    private func fetchDeepSeek(completion: @escaping (DeepSeekBalance?) -> Void) {
+        guard Store.shared.bool(key: "\(self.title)_enableDeepSeek", defaultValue: true) else {
+            completion(nil)
+            return
+        }
+        // No key anywhere: not configured, stay silent (no error row).
+        guard let key = self.deepSeekKey() else {
+            completion(nil)
+            return
+        }
+        guard let url = URL(string: "https://api.deepseek.com/user/balance") else {
+            completion(DeepSeekBalance(error: "Invalid DeepSeek endpoint"))
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        self.session.dataTask(with: req) { data, resp, err in
+            if let err {
+                completion(DeepSeekBalance(error: "DeepSeek 网络错误: \(err.localizedDescription)"))
+                return
+            }
+            guard let http = resp as? HTTPURLResponse else {
+                completion(DeepSeekBalance(error: "DeepSeek 无响应"))
+                return
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                completion(DeepSeekBalance(error: "DeepSeek API Key 无效 (HTTP \(http.statusCode))"))
+                return
+            }
+            guard http.statusCode == 200 else {
+                completion(DeepSeekBalance(error: "DeepSeek HTTP \(http.statusCode)"))
+                return
+            }
+            guard let data, let balance = DeepSeekBalance.parse(data) else {
+                completion(DeepSeekBalance(error: "DeepSeek 响应解析失败（无 balance_infos）"))
+                return
+            }
+            completion(balance)
         }.resume()
     }
 
