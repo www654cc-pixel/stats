@@ -149,7 +149,9 @@ private final class LidSleepController {
             return
         }
 
-        if self.autoEnableOnExternalPower && !self.userDisabledThisSession {
+        // Auto-enable is about closing a laptop lid; a desktop Mac (no internal
+        // battery) is always on AC and would otherwise never idle-sleep again.
+        if self.autoEnableOnExternalPower && !self.userDisabledThisSession && Self.hasInternalBattery() {
             _ = self.takeAssertion()
         }
         self.onChange?()
@@ -188,6 +190,15 @@ private final class LidSleepController {
 
     func externalPowerIsConnected() -> Bool {
         PowerFlowPortal.isOnExternalPower()
+    }
+
+    static func hasInternalBattery() -> Bool {
+        let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
+        let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as [CFTypeRef]
+        return sources.contains { source in
+            let description = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any]
+            return description?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
+        }
     }
 
     @discardableResult
