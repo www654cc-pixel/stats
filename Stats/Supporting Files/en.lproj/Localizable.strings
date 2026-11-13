@@ -146,6 +146,7 @@
 "Available on external power only" = "Available on external power only";
 "Lid sleep prevention active" = "Lid sleep prevention active";
 "Sleep prevention unavailable" = "Sleep prevention unavailable";
+"Auto-enable lid sleep prevention on external power" = "Auto-enable lid sleep prevention on external power";
 "Report a bug" = "Report a bug";
 "Support the application" = "Support the application";
 "Close application" = "Close application";

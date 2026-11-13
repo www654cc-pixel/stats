@@ -59,19 +59,147 @@ internal struct PowerFlowModel {
 
 // MARK: - lid sleep prevention
 
-/// Keeps the current process from allowing ordinary system sleep while the
-/// user has explicitly enabled the lid-sleep control. This is deliberately a
-/// process-scoped assertion rather than a persistent `pmset` change. The
-/// controller remains active when the overview panel is hidden so the user can
-/// enable it and then close the lid.
+/// Keeps the current process from allowing ordinary system sleep while lid
+/// sleep prevention is active. This is deliberately a process-scoped assertion
+/// rather than a persistent `pmset` change, so quitting Stats restores normal
+/// sleep. The controller monitors power even when the overview panel is hidden,
+/// auto-enables on external power when the preference is on, and stays active
+/// after the panel is closed so the user can shut the lid.
 private final class LidSleepController {
     private var assertionID: IOPMAssertionID = 0
     private var powerMonitorTimer: Timer?
+    private var source: CFRunLoopSource?
+    private var loop: CFRunLoop?
+    private var wakeObserver: NSObjectProtocol?
+    private var isMonitoring = false
+    // Manual off lasts only for the current AC session. Unplugging clears it
+    // so the next plug-in can auto-enable again.
+    private var userDisabledThisSession = false
     private(set) var isEnabled = false
     private(set) var lastError: IOReturn?
+    var onChange: (() -> Void)?
+
+    private var autoEnableOnExternalPower: Bool {
+        Store.shared.bool(key: "CombinedModules_autoLidSleepOnExternalPower", defaultValue: true)
+    }
+
+    func startMonitoring() {
+        guard !self.isMonitoring else {
+            self.syncWithPowerState()
+            return
+        }
+
+        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        if let created = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            let controller = Unmanaged<LidSleepController>.fromOpaque(context).takeUnretainedValue()
+            DispatchQueue.main.async {
+                guard controller.isMonitoring else { return }
+                controller.syncWithPowerState()
+            }
+        }, context) {
+            let source = created.takeRetainedValue()
+            self.source = source
+            self.loop = CFRunLoopGetMain()
+            CFRunLoopAddSource(self.loop, source, .commonModes)
+        } else {
+            // Fallback: still detect plug-in with the popup closed.
+            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+                self?.syncWithPowerState()
+            }
+            timer.tolerance = 1
+            RunLoop.main.add(timer, forMode: .common)
+            self.powerMonitorTimer = timer
+        }
+
+        self.wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncWithPowerState()
+        }
+
+        self.isMonitoring = true
+        self.syncWithPowerState()
+    }
+
+    func stopMonitoring() {
+        self.powerMonitorTimer?.invalidate()
+        self.powerMonitorTimer = nil
+        if let observer = self.wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            self.wakeObserver = nil
+        }
+        if let runLoop = self.loop, let source = self.source {
+            CFRunLoopRemoveSource(runLoop, source, .commonModes)
+        }
+        self.source = nil
+        self.loop = nil
+        self.isMonitoring = false
+    }
+
+    /// Re-evaluate the assertion from the current adapter state and preference.
+    func syncWithPowerState() {
+        let onPower = self.externalPowerIsConnected()
+        if !onPower {
+            self.userDisabledThisSession = false
+            self.releaseAssertion()
+            self.onChange?()
+            return
+        }
+
+        if self.autoEnableOnExternalPower && !self.userDisabledThisSession {
+            _ = self.takeAssertion()
+        }
+        self.onChange?()
+    }
+
+    /// The settings toggle was changed. Turning it on should enable now if
+    /// the Mac is already on external power; turning it off only stops future
+    /// auto-enabling and leaves a current assertion in place.
+    func applyPreferenceChange() {
+        if self.autoEnableOnExternalPower {
+            self.userDisabledThisSession = false
+        }
+        self.syncWithPowerState()
+    }
+
+    /// Moon-button toggle for the current power session.
+    func userToggle() {
+        if self.isEnabled {
+            self.userDisabledThisSession = true
+            self.releaseAssertion()
+        } else {
+            self.userDisabledThisSession = false
+            _ = self.takeAssertion()
+        }
+    }
 
     @discardableResult
     func enable() -> Bool {
+        self.userDisabledThisSession = false
+        return self.takeAssertion()
+    }
+
+    func disable() {
+        self.releaseAssertion()
+    }
+
+    func externalPowerIsConnected() -> Bool {
+        let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
+        let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as [CFTypeRef]
+        for source in sources {
+            guard let description = IOPSGetPowerSourceDescription(snapshot, source).takeUnretainedValue() as? [String: Any] else { continue }
+            if (description[kIOPSPowerSourceStateKey] as? String) != "Battery Power" {
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    private func takeAssertion() -> Bool {
         guard !self.isEnabled else { return true }
 
         var newAssertionID: IOPMAssertionID = 0
@@ -90,14 +218,10 @@ private final class LidSleepController {
         self.assertionID = newAssertionID
         self.isEnabled = true
         self.lastError = nil
-        self.startPowerMonitor()
         return true
     }
 
-    func disable() {
-        self.powerMonitorTimer?.invalidate()
-        self.powerMonitorTimer = nil
-
+    private func releaseAssertion() {
         guard self.isEnabled else {
             self.lastError = nil
             return
@@ -112,30 +236,9 @@ private final class LidSleepController {
         self.lastError = nil
     }
 
-    private func startPowerMonitor() {
-        guard self.powerMonitorTimer == nil else { return }
-        self.powerMonitorTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            guard let self = self, self.isEnabled else { return }
-            if !self.externalPowerIsConnected() {
-                self.disable()
-            }
-        }
-    }
-
-    private func externalPowerIsConnected() -> Bool {
-        let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as [CFTypeRef]
-        for source in sources {
-            guard let description = IOPSGetPowerSourceDescription(snapshot, source).takeUnretainedValue() as? [String: Any] else { continue }
-            if (description[kIOPSPowerSourceStateKey] as? String) != "Battery Power" {
-                return true
-            }
-        }
-        return false
-    }
-
     deinit {
-        self.disable()
+        self.stopMonitoring()
+        self.releaseAssertion()
     }
 }
 
@@ -233,6 +336,15 @@ internal class PowerFlowPortal: NSStackView {
 
         NotificationCenter.default.addObserver(self, selector: #selector(self.handleApplicationWillTerminate), name: NSApplication.willTerminateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(self.handleCombinedModuleToggle), name: .toggleOneView, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.handleAutoLidSleepPreferenceChange), name: .autoLidSleepPreference, object: nil)
+
+        self.lidSleepController.onChange = { [weak self] in
+            guard let self else { return }
+            self.updateLidSleepUI(externalPowerAvailable: self.lidSleepController.externalPowerIsConnected())
+        }
+        if Store.shared.bool(key: "CombinedModules", defaultValue: false) {
+            self.lidSleepController.startMonitoring()
+        }
 
         // Hero body: a large total-power readout, battery state, then a live
         // component breakdown. The unequal visual weights make the card read
@@ -308,6 +420,7 @@ internal class PowerFlowPortal: NSStackView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        self.lidSleepController.stopMonitoring()
         self.lidSleepController.disable()
     }
 
@@ -339,29 +452,33 @@ internal class PowerFlowPortal: NSStackView {
     }
 
     @objc private func handleApplicationWillTerminate() {
+        self.lidSleepController.stopMonitoring()
         self.lidSleepController.disable()
     }
 
     @objc private func handleCombinedModuleToggle(_ notification: Notification) {
         guard notification.userInfo?["module"] == nil else { return }
-        self.lidSleepController.disable()
+        if Store.shared.bool(key: "CombinedModules", defaultValue: false) {
+            self.lidSleepController.startMonitoring()
+        } else {
+            self.lidSleepController.stopMonitoring()
+            self.lidSleepController.disable()
+            self.updateLidSleepUI(externalPowerAvailable: false)
+        }
+    }
+
+    @objc private func handleAutoLidSleepPreferenceChange() {
+        self.lidSleepController.applyPreferenceChange()
+        self.updateLidSleepUI(externalPowerAvailable: self.lidSleepController.externalPowerIsConnected())
     }
 
     @objc private func toggleLidSleep() {
-        guard self.lidSleepButton.isEnabled else { return }
-
-        if self.lidSleepController.isEnabled {
-            self.lidSleepController.disable()
-        } else {
-            _ = self.lidSleepController.enable()
-        }
-        self.updateLidSleepUI(externalPowerAvailable: self.lidSleepButton.isEnabled)
+        guard self.lidSleepButton.isEnabled || self.lidSleepController.externalPowerIsConnected() else { return }
+        self.lidSleepController.userToggle()
+        self.updateLidSleepUI(externalPowerAvailable: self.lidSleepController.externalPowerIsConnected())
     }
 
     private func updateLidSleepUI(externalPowerAvailable: Bool) {
-        if !externalPowerAvailable {
-            self.lidSleepController.disable()
-        }
 
         let enabled = self.lidSleepController.isEnabled
         self.lidSleepButton.isEnabled = externalPowerAvailable

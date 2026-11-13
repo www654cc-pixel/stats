@@ -42,6 +42,10 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         get { Store.shared.bool(key: "CombinedModules_icon", defaultValue: false) }
         set { Store.shared.set(key: "CombinedModules_icon", value: newValue) }
     }
+    private var autoLidSleepOnExternalPower: Bool {
+        get { Store.shared.bool(key: "CombinedModules_autoLidSleepOnExternalPower", defaultValue: true) }
+        set { Store.shared.set(key: "CombinedModules_autoLidSleepOnExternalPower", value: newValue) }
+    }
     
     private var systemWidgetsUpdatesState: Bool {
         get {
@@ -166,7 +170,11 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
                 action: #selector(self.toggleCombinedModulesIcon),
                 state: self.combinedModulesIcon
             )),
-            PreferencesRow(localizedString("Stocks portfolio"), component: stocksField)
+            PreferencesRow(localizedString("Stocks portfolio"), component: stocksField),
+            PreferencesRow(localizedString("Auto-enable lid sleep prevention on external power"), component: switchView(
+                action: #selector(self.toggleAutoLidSleepOnExternalPower),
+                state: self.autoLidSleepOnExternalPower
+            ))
         ])
         scrollView.stackView.addArrangedSubview(self.combinedModulesView!)
         self.combinedModulesView?.setRowVisibility(1, newState: self.combinedModulesState)
@@ -175,6 +183,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState)
+        self.combinedModulesView?.setRowVisibility(7, newState: self.combinedModulesState)
         self.remoteControlBtn = switchView(
             action: #selector(self.toggleRemoteControlState),
             state: SystemStats.shared.control
@@ -394,6 +403,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState)
         self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState)
+        self.combinedModulesView?.setRowVisibility(7, newState: self.combinedModulesState)
         NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: nil)
     }
 
@@ -422,6 +432,11 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     @objc private func toggleCombinedModulesIcon(_ sender: NSButton) {
         self.combinedModulesIcon = sender.state == NSControl.StateValue.on
         NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: nil)
+    }
+
+    @objc private func toggleAutoLidSleepOnExternalPower(_ sender: NSButton) {
+        self.autoLidSleepOnExternalPower = sender.state == NSControl.StateValue.on
+        NotificationCenter.default.post(name: .autoLidSleepPreference, object: nil, userInfo: nil)
     }
     
     @objc private func toggleMenuBarPosition(_ sender: NSButton) {
