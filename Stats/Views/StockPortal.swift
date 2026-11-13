@@ -51,6 +51,9 @@ internal class StockPortal: NSStackView, NSPopoverDelegate {
     private var inFlight = false
     private var generation: UInt = 0
     private var stale = false
+    // symbols the last successful batch actually returned; a symbol missing
+    // from a partial answer keeps its old price but is drawn as stale
+    private var freshSymbols: Set<String> = []
     private var detailPopover: NSPopover?
     private var detailController: StockDetailViewController?
 
@@ -248,7 +251,7 @@ internal class StockPortal: NSStackView, NSPopoverDelegate {
     private func render() {
         for (index, cell) in self.indexCells.enumerated() {
             let symbol = Self.indexSymbols[index]
-            cell.set(quote: self.quotes[symbol], stale: self.stale)
+            cell.set(quote: self.quotes[symbol], stale: self.stale || !self.freshSymbols.contains(symbol))
         }
         for (index, row) in self.rows.enumerated() {
             guard index < self.holdings.count else {
@@ -258,7 +261,7 @@ internal class StockPortal: NSStackView, NSPopoverDelegate {
             }
             let holding = self.holdings[index]
             row.isHidden = false
-            row.set(holding: holding, quote: self.quotes[holding.symbol], stale: self.stale)
+            row.set(holding: holding, quote: self.quotes[holding.symbol], stale: self.stale || !self.freshSymbols.contains(holding.symbol))
             row.onSelect = { [weak self, weak row] in
                 guard let self, let row else { return }
                 self.openDetail(symbol: holding.symbol, anchor: row)
@@ -303,6 +306,7 @@ internal class StockPortal: NSStackView, NSPopoverDelegate {
                 self.task = nil
                 if succeeded {
                     self.quotes.merge(result) { _, new in new }
+                    self.freshSymbols = Set(result.keys)
                     self.stale = false
                     self.updatedField.stringValue = self.timeFormatter.string(from: Date())
                     self.updatedField.textColor = Design.mutedTextColor

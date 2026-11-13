@@ -214,6 +214,14 @@ internal class CalendarPortal: NSStackView {
     // re-renders only when the calendar day has rolled over.
     internal func refresh() {
         let now = Date()
+        // Re-ask for schedules that are still unknown (e.g. the first fetch
+        // failed offline): ensure() is a no-op once known and honours its own
+        // cooldown, and a successful load re-renders via holidaysDidChange.
+        let visibleYear = self.cal.component(.year, from: self.monthAnchor)
+        let aheadYear = self.cal.component(.year, from: self.cal.date(byAdding: .day, value: 45, to: now) ?? now)
+        Set([visibleYear, self.cal.component(.year, from: now), aheadYear]).forEach {
+            ChinaHolidayStore.shared.ensure(year: $0)
+        }
         if self.renderedDay == nil || !self.cal.isDate(now, inSameDayAs: self.renderedDay!) {
             self.renderGrid()
         }

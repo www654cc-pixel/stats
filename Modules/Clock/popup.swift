@@ -58,7 +58,9 @@ internal class Popup: PopupWrapper {
         
         let structureChanged = sorted.count != views.count || sorted.map({ $0.id }) != views.map({ $0.clock.id })
         
-        if sorted.count < views.count && !views.isEmpty {
+        // any change in the visible set or its order: rebuild, otherwise a
+        // replaced or reordered clock left a stale row behind / wrong order
+        if structureChanged && !views.isEmpty {
             views.forEach{ $0.removeFromSuperview() }
             views = []
         }
