@@ -164,14 +164,9 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     }
 
     private func setupSingleIconView() {
-        guard let portal = self.powerPortal(), portal.lastPowerValue != nil else {
-            self.menuBarItem?.button?.image = self.icon()
-            self.menuBarItem?.length = 30
-            return
-        }
-
-        self.menuBarItem?.length = 36
-
+        // Always start the timer: at launch Sensors usually has no reading yet,
+        // and returning early here left the fallback gauge up until the view
+        // was rebuilt. refreshPowerIcon() switches between gauge and watts.
         self.refreshPowerIcon()
         self.powerTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
@@ -186,9 +181,14 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private func refreshPowerIcon() {
         guard self.singleIcon, self.menuBarItem != nil else { return }
         guard let portal = self.powerPortal(), let value = portal.lastPowerValue else {
-            self.menuBarItem?.button?.image = self.icon()
+            if self.lastPowerImageText != "gauge" {
+                self.lastPowerImageText = "gauge"
+                self.menuBarItem?.length = 30
+                self.menuBarItem?.button?.image = self.icon()
+            }
             return
         }
+        if self.menuBarItem?.length != 36 { self.menuBarItem?.length = 36 }
         let displayValue = value * 100
         let text = "\(Int(displayValue.rounded()))\(portal.lastPowerUnit ?? "W")"
         guard text != self.lastPowerImageText else { return }
