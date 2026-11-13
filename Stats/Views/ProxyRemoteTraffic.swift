@@ -133,6 +133,12 @@ internal class ProxyRemoteTraffic {
         } catch {
             return nil
         }
+        // stop() may have run between storing activeProcess and run(), when
+        // isRunning was still false; do not leave that SSH session going.
+        if !self.withState({ self.started }) {
+            proc.terminate()
+            return nil
+        }
         if finished.wait(timeout: .now() + 12) == .timedOut {
             proc.terminate()
             _ = finished.wait(timeout: .now() + 2)
