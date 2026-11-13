@@ -50,7 +50,6 @@
 "Characters" = "کرکتر";
 "Short" = "کوتاه";
 "Long" = "بلند";
-"Statistics" = "آمار";
 "Max" = "حداکثر";
 "Min" = "حداقل";
 "Reset" = "ریست";
@@ -89,7 +88,7 @@
 "Save" = "ذخیره"; // translategemma:4b
 "Run" = "اجرا"; // translategemma:4b
 "Stop" = "توقف"; // gemma4:31b
-"Uninstall" = "لغو نصب"; // gemma4:31b
+"Uninstall" = "حذف نصب";
 "1 sec" = "۱ ثانیه"; // translategemma:4b
 "2 sec" = "۲ ثانیه"; // gemma4:31b
 "3 sec" = "۳ ثانیه"; // gemma4:31b
@@ -98,6 +97,8 @@
 "15 sec" = "۱۵ ثانیه"; // gemma4:31b
 "30 sec" = "۳۰ ثانیه"; // gemma4:31b
 "60 sec" = "۶۰ ثانیه"; // gemma4:31b
+"Eject" = "خارج کردن";
+"Enable" = "فعال کردن"; // qwen3.8:27b
 
 // Setup
 "Stats Setup" = "نصب Stats";
@@ -109,7 +110,7 @@
 "Finish setup" = "پایان نصب";
 "Welcome to Stats" = "به Stats خوش آمدید";
 "welcome_message" = "ممنون از اینکه از Stats که یک اپ مانیتور کردن سیستم برای منو بار مک‌او‌اس هست استفاده می کنید.";
-"Select preset" = "انتخاب پیش‌فرض"; // gemma4:31b
+"Select preset" = "انتخاب پیش‌تنظیم";
 "select_preset_message" = "یک مجموعه اولیه از ماژول‌ها را انتخاب کنید. بعداً می‌توانید همه چیز را در تنظیمات شخصی‌سازی کنید."; // gemma4:31b
 "Default" = "پیش‌فرض"; // gemma4:31b
 "Basic" = "پایه"; // gemma4:31b
@@ -130,22 +131,24 @@
 "New version available" = "نسخه‌ی جدید در دسترس است";
 "Click to install the new version of Stats" = "برای نصب نسخه‌ی جدید Stats کلیک کنید";
 "Successfully updated" = "با موفقیت به‌روزرسانی شد";
-"Stats was updated to v" = "Stats به نسخه‌ی v%0 بروزسانی شد  ";
+"Stats was updated to v" = "Stats به نسخه v%0 به‌روزرسانی شد";
 "Reset settings text" = "تمام تنظیمات اپلیکیشن ریست خواهد شد و اپ دوباره راه‌اندازی خواهد شد، آیا از این کار مطمئنید؟";
 "Deregister text" = "دستگاه از System Stats لغو ثبت خواهد شد و شما خارج خواهید شد. آیا مطمئن هستید که می‌خواهید این کار را انجام دهید؟"; // gemma4:31b-it-qat
-"Support text" = "از اینکه از آمار استفاده می کنید متشکریم!\n\n نگهداری و بهبود این پروژه منبع باز زمان و منابع می طلبد. پشتیبانی شما به ما کمک می‌کند تا به ارائه یک برنامه رایگان و قابل اعتماد برای همه ادامه دهیم.\n\nاگر آمارها را مفید می‌دانید، لطفاً در نظر بگیرید. هر ذره کمک می کند!";
+"Support text" = "از اینکه از Stats استفاده می کنید متشکریم!\n\nنگهداری و بهبود این پروژه منبع باز زمان و منابع می طلبد. پشتیبانی شما به ما کمک می‌کند تا به ارائه یک برنامه رایگان و قابل اعتماد برای همه ادامه دهیم.\n\nاگر آمارها را مفید می‌دانید، لطفاً در نظر بگیرید. هر ذره کمک می کند!";
 
 // Settings
 "Open Activity Monitor" = "باز کردن نظارت فعالیت‌ها";
 "Report a bug" = "گزارش باگ";
 "Support the application" = "حمایت از اپلیکیشن";
 "Close application" = "بستن اپلیکیشن";
-"Open application settings" = "بستن تنظیمات اپلیکیشن";
+"Open application settings" = "باز کردن تنظیمات اپلیکیشن";
 "Open dashboard" = "باز کردن داشبورد";
 "No notifications available in this module" = "در این ماژول هیچ اعلانی موجود نیست"; // gemma4:31b
 "Open Calendar" = "باز کردن تقویم"; // translategemma:4b
 "Toggle the module" = "تغییر وضعیت ماژول"; // gemma4:31b
+"Preview is unavailable while module is disabled." = "تا زمانی که ماژول غیرفعال است، پیش‌نمایش در دسترس نیست.";
 "Open System Stats" = "باز کردن System Stats"; // gemma4:31b
+"Close module settings" = "بستن تنظیمات ماژول"; // qwen3.8:27b
 
 // Application settings
 "Check for updates" = "بررسی برای نسخه‌های جدید";
@@ -164,10 +167,12 @@
 "Pause the Stats" = "متوقف کردن Stats";
 "Resume the Stats" = "ادامه‌ی کار Stats";
 "Combined modules" = "ماژول‌های ترکیبی"; // translategemma:4b
+"Show icon instead of widgets" = "نمایش نماد به‌جای ابزارک‌ها";
 "Combined details" = "جزئیات ترکیبی"; // translategemma:4b
 "Spacing" = "فاصله"; // translategemma:4b
 "Choose file" = "انتخاب فایل"; // gemma4:31b
 "Stress tests" = "تست‌های استرس"; // gemma4:31b
+"Keep the menubar items position" = "حفظ جایگاه عناصر نوار منو"; // qwen3.8:27b
 
 // Dashboard
 "Serial number" = "سریال نامبر";
@@ -185,8 +190,12 @@
 // Update
 "The latest version of Stats installed" = "آخرین نسخه‌ی Stats نصب شده است";
 "Downloading..." = "دانلود...";
+"Installing..." = "در حال نصب..."; // qwen3.8:27b
+"Updating..." = "در حال به‌روزرسانی..."; // qwen3.8:27b
+"Stats will restart automatically" = "Stats به‌طور خودکار راه‌اندازی مجدد می‌شود"; // qwen3.8:27b
 "Current version: " = "نسخه فعلی:  ";
 "Latest version: " = "آخرین نسخه:    ";
+"Changelog" = "تغییرات"; // qwen3.8:27b
 
 // Widgets
 "Color" = "رنگ";
@@ -195,7 +204,7 @@
 "Frame" = "فریم";
 "Value" = "مقدار";
 "Colorize" = "رنگی";
-"Colorize value" = "مقدار رنگ";
+"Colorize value" = "رنگ‌آمیزی مقدار";
 "Additional information" = "اطلاعات بیشتر";
 "Base" = "پایه";
 "Display mode" = "حالت نمایش";
@@ -215,7 +224,7 @@
 "State widget" = "ویجت حالت";
 "Text widget" = "ویجت متن"; // gemma4:31b
 "Battery details widget" = "ویجت جزئیات باتری"; // gemma4:31b
-"Show symbols" = "ویجت نمادها";
+"Show symbols" = "نمایش نمادها";
 "Label widget" = "لیبل";
 "Number of reads in the chart" = "تعداد خواندن‌ها در نمودار";
 "Color of download" = "رنگ دانلود";
@@ -227,30 +236,33 @@
 "Transparent when no activity" = "شفاف وقتی فعالیتی نیست"; // gemma4:31b
 "Constant color" = "ثابت"; // translategemma:4b
 "Custom..." = "سفارشی...";
+"Icon widget" = "ویجت آیکون";
+"Animate icon" = "متحرک‌سازی آیکون";
 
 // Module Kit
 "Open module settings" = "باز کردن تنظیمات ماژول‌ها";
-"Open widget settings" = "باز کردن تنظیمات ویجت‌ها";
-"Update interval" = "بروزرسانی زمان‌بندی";
+"Update interval" = "فاصله به‌روزرسانی";
 "Usage history" = "تاریخچه مصرف";
 "Details" = "جزئیات";
 "Top processes" = "بیشترین پردازش‌ها";
 "Pictogram" = "پیکتوگرام";
 "Module" = "مدول";
-"Widgets" = "بزارک ها";
+"Widgets" = "ویجت‌ها";
 "Popup" = "پنجره بازشو";
 "Notifications" = "اطلاعیه";
 "Merge widgets" = "ادغام ویجت‌ها";
 "No available widgets to configure" = "ویجتی برای پیکربندی در دسترس نیست";
 "No options to configure for the popup in this module" = "در این ماژول تنظیمی برای پاپ‌آپ موجود نیست";
 "Process" = "فرآیند"; // translategemma:4b
-"Kill process" = "پایان دادن به پروسه"; // gemma4:31b
+"Kill process" = "پایان دادن به فرآیند";
 "Keyboard shortcut" = "میان‌بر صفحه‌کلید"; // gemma4:31b
 "Listening..." = "در حال گوش دادن..."; // translategemma:4b
+"Open in browser" = "باز کردن در مرورگر"; // qwen3.8:27b
+"Open module" = "باز کردن ماژول"; // qwen3.8:27b
 
 // Modules
 "Number of top processes" = "تعداد بالاترین پردازش‌ها";
-"Update interval for top processes" = " بروزرسانی زمان‌بندی برای بالاترین پردازش‌ها";
+"Update interval for top processes" = "فاصله به‌روزرسانی برای بالاترین پردازش‌ها";
 "Chart color" = "رنگ نمودار";
 "Main chart scaling" = "مقیاس‌بندی نمودار اصلی"; // translategemma:4b
 "Scale value" = "مقدار مقیاس"; // gemma4:31b
@@ -266,7 +278,7 @@
 "Idle" = "بیکار";
 "Show usage per core" = "نمایش مصرف براساس هسته";
 "Show hyper-threading cores" = "نمایش هسته‌های هایپرتردینگ";
-"Split the value (System/User)" = "جداسازی مقادیر (سیستم/کابر)";
+"Split the value (System/User)" = "جداسازی مقادیر (سیستم/کاربر)";
 "Scheduler limit" = "محدودیت برنامه";
 "Speed limit" = "محدودیت سرعت";
 "Average load" = "میانگین بار";
@@ -276,21 +288,24 @@
 "CPU usage threshold" = "آستانه مصرف سی پی یو";
 "Efficiency cores" = "هسته‌های کم‌مصرف";
 "Performance cores" = "هسته‌های پرقدرت";
+"Super cores" = "هسته‌های سوپر"; // qwen3.8:27b
 "System color" = "رنگ سیستم";
 "User color" = "رنگ کاربر";
 "Idle color" = "رنگ بیکار";
 "Cluster grouping" = "گروه‌بندی کلاستر";
 "Efficiency cores color" = "رنگ هسته‌های کم‌مصرف"; // gemma4:31b
 "Performance cores color" = "رنگ هسته‌های پرقدرت"; // gemma4:31b
+"Super cores color" = "رنگ هسته‌های سوپر"; // qwen3.8:27b
 "Total load" = "بار کلی"; // gemma4:31b
 "System load" = "بار سیستم"; // translategemma:4b
 "User load" = "بار کاربر"; // translategemma:4b
 "Efficiency cores load" = "بار هسته‌های کم‌مصرف"; // gemma4:31b
-"Performance cores load" = "بار هسته‌های قدرتمند"; // gemma4:31b
+"Performance cores load" = "بار هسته‌های پرقدرت"; // gemma4:31b
+"Super cores load" = "بار هسته‌های سوپر"; // qwen3.8:27b
 "All cores" = "همه هسته‌ها"; // gemma4:31b
 "Load per core" = "بار به ازای هر هسته"; // gemma4:31b
 "Efficiency core" = "هسته کم‌مصرف"; // gemma4:31b
-"Performance core" = "هسته عملکرد"; // translategemma:4b
+"Performance core" = "هسته پرقدرت"; // translategemma:4b
 "Super core" = "هسته سوپر"; // gemma4:31b
 
 // GPU
@@ -300,10 +315,16 @@
 "Model" = "مدل";
 "Status" = "وضعیت";
 "Utilization" = "استفاده";
-"Render utilization" = "استفاده از رندر";
+"Renderer utilization" = "استفاده از رندر";
+"Renderer utilization history" = "تاریخچه استفاده از رندر"; // qwen3.8:27b
 "Tiler utilization" = "استفاده از تایلر";
+"Tiler utilization history" = "تاریخچه استفاده از تایلر";
 "GPU usage threshold" = "آستانه مصرف جی پی یو";
 "GPU usage is" = "مصرف جی پی یو %0";
+"ANE utilization" = "استفاده از ANE"; // qwen3.8:27b
+"ANE utilization history" = "تاریخچه استفاده از ANE";
+"FPS history" = "تاریخچه FPS"; // qwen3.8:27b
+"GPU utilization history" = "تاریخچه استفاده از GPU"; // qwen3.8:27b
 
 // RAM
 "Memory usage" = "مصرف حافظه";
@@ -311,7 +332,7 @@
 "Total" = "کل";
 "Used" = "استفاده شده";
 "App" = "اپ‌ها";
-"Wired" = "سیستم‌بندی";
+"Wired" = "سیمی";
 "Compressed" = "فشرده شده";
 "Free" = "آزاد";
 "Swap" = "تبادل";
@@ -325,6 +346,8 @@
 "Free memory (less than)" = "حافظه آزاد (کمتر از)"; // translategemma:4b
 "Swap size" = "حجم Swap"; // gemma4:31b
 "Free RAM is" = "RAM آزاد %0 است"; // gemma4:31b
+"Pressure" = "فشار"; // qwen3.8:27b
+"Pressure level" = "سطح فشار"; // qwen3.8:27b
 
 // Disk
 "Show removable disks" = "نمایش حافظه‌های متصل شده";
@@ -335,31 +358,35 @@
 "Switch view" = "تغییر نمایش";
 "Disk utilization threshold" = "آستانه مصرف دیسک";
 "Disk utilization is" = "مصرف دیسک %0";
-"Read color" = "رنگ خوانش"; // gemma4:31b
+"Read color" = "رنگ خواندن";
 "Write color" = "رنگ نوشتن"; // gemma4:31b
 "Disk usage" = "استفاده از دیسک"; // gemma4:31b
 "Total read" = "مجموع خوانده شده"; // gemma4:31b
-"Total written" = "کل نوشته شده"; // gemma4:31b
+"Total written" = "مجموع نوشته‌شده";
 "File system" = "سیستم فایل"; // gemma4:31b-it-qat
 "Connection type" = "نوع اتصال"; // gemma4:31b-it-qat
 "BSD name" = "نام BSD"; // gemma4:31b-it-qat
 "Encrypted" = "رمزگذاری شده"; // gemma4:31b-it-qat
 "Writable" = "قابل نوشتن"; // gemma4:31b-it-qat
 "Drives" = "درایوها"; // translategemma:4b
-"SMART data" = "داده‌های SMART"; // gemma4:31b
-"ATA SMART data" = "داده‌های ATA SMART"; // gemma4:31b
-"Power cycles" = "تعداد چرخه ها"; // gemma4:31b
+"Power cycles" = "چرخه‌های روشن و خاموش شدن";
 "Power on hours" = "ساعات کارکرد"; // gemma4:31b
 "Critical warning" = "هشدار بحرانی"; // gemma4:31b-it-qat
-"Available spare" = "رزرو موجود"; // gemma4:31b-it-qat
+"Available spare" = "فضای ذخیره موجود";
 "Unsafe shutdowns" = "خاموشی‌های غیر ایمن"; // gemma4:31b-it-qat
 "Media errors" = "خطاهای رسانه"; // gemma4:31b-it-qat
 "Threshold" = "آستانه"; // gemma4:31b-it-qat
-"Spare below threshold" = "رزرو پایین‌تر از آستانه"; // gemma4:31b-it-qat
+"Spare below threshold" = "فضای ذخیره کمتر از آستانه";
 "Temperature out of range" = "دما خارج از محدوده"; // gemma4:31b-it-qat
 "Reliability degraded" = "قابلیت اطمینان کاهش یافته"; // gemma4:31b-it-qat
 "Read-only mode" = "حالت فقط خواندنی"; // gemma4:31b-it-qat
 "Backup failed" = "پشتیبان‌گیری ناموفق بود"; // gemma4:31b-it-qat
+"All disks" = "همه دیسک‌ها"; // qwen3.8:27b
+"Disk details" = "جزئیات دیسک"; // qwen3.8:27b
+"Main color" = "رنگ اصلی"; // qwen3.8:27b
+"Read / Write history" = "تاریخچه خواندن / نوشتن"; // qwen3.8:27b
+"mounted" = "متصل";
+"removable" = "قابل جدا شدن"; // qwen3.8:27b
 
 // Sensors
 "Celsius" = "سلسیوس";
@@ -371,14 +398,14 @@
 "Current" = "جریان";
 "Energy" = "انرژی";
 "Show unknown sensors" = "نمایش سنسور‌های ناشناخته";
-"Install fan helper" = "نصب دستیار فن"; // gemma4:31b
+"Install fan helper" = "نصب ابزار کمکی فن";
 "Uninstall fan helper" = "حذف ابزار کمکی فن"; // gemma4:31b
 "Approve in System Settings ▸ Login Items" = "در تنظیمات سیستم ▸ موارد ورود تایید کنید"; // gemma4:31b
 "Fan helper needs your approval" = "ابزار کمکی فن به تأیید شما نیاز دارد"; // gemma4:31b
-"To control the fans, enable Stats in System Settings ▸ Login Items." = "برای کنترل فن‌ها، Stats را در تنظیمات سیستم ▸ آیتم‌های ورود فعال کنید."; // gemma4:31b
-"Open Login Items" = "باز کردن آیتم‌های ورود"; // gemma4:31b
-"Could not enable the fan helper" = "امکان فعال‌سازی کمک‌کننده فن وجود نداشت"; // gemma4:31b
-"Open System Settings ▸ Login Items, make sure Stats is allowed in the background, then try again." = "تنظیمات سیستم ▸ آیتم‌های ورود را باز کنید، مطمئن شوید که Stats در پس‌زمینه مجاز است، سپس دوباره تلاش کنید."; // gemma4:31b
+"To control the fans, enable Stats in System Settings ▸ Login Items." = "برای کنترل فن‌ها، Stats را در تنظیمات سیستم ▸ موارد ورود فعال کنید.";
+"Open Login Items" = "باز کردن موارد ورود";
+"Could not enable the fan helper" = "امکان فعال‌سازی ابزار کمکی فن وجود نداشت";
+"Open System Settings ▸ Login Items, make sure Stats is allowed in the background, then try again." = "تنظیمات سیستم ▸ موارد ورود را باز کنید، مطمئن شوید که Stats در پس‌زمینه مجاز است، سپس دوباره تلاش کنید.";
 "Fan value" = "مقدار فن"; // translategemma:4b
 "Turn off fan" = "خاموش کردن فن"; // gemma4:31b
 "You are going to turn off the fan. This is not recommended action that can damage your mac, are you sure you want to do that?" = "شما قصد دارید فن را خاموش کنید. این اقدام توصیه نمی‌شود و می‌تواند به Mac شما آسیب برساند، آیا مطمئن هستید که می‌خواهید این کار را انجام دهید؟"; // gemma4:31b
@@ -389,14 +416,16 @@
 "Sensor to show" = "حسگر برای نمایش"; // gemma4:31b
 
 // Network
+"Allow access to Wi-Fi details" = "دسترسی به جزئیات Wi-Fi را مجاز کنید";
+"Open Location Settings" = "باز کردن تنظیمات موقعیت";
 "Uploading" = "آپلود";
 "Downloading" = "دانلود";
 "Public IP" = "آی پی عمومی";
 "Local IP" = "آی پی محلی";
-"Interface" = "نوع اتصال";
+"Interface" = "رابط";
 "Physical address" = "آدرس فیزیکی";
 "Refresh" = "بروزرسانی";
-"Network interface" = "نوع اتصال شبکه";
+"Network interface" = "رابط شبکه";
 "Total download" = "کل دانلود‌ها";
 "Total upload" = "کل آپلود‌ها";
 "Reader type" = "حالت خواننده";
@@ -428,6 +457,13 @@
 "Internet connection lost" = "اتصال به اینترنت قطع شد"; // gemma4:31b
 "Internet connection established" = "اتصال اینترنت برقرار شد"; // translategemma:4b
 "Show country code instead of emoji" = "نمایش کد کشور به جای ایموجی"; // gemma4:31b
+"DNS Server" = "سرور DNS"; // qwen3.8:27b
+"Noise" = "نویز"; // qwen3.8:27b
+"Signal" = "سیگنال"; // qwen3.8:27b
+"Speed" = "سرعت"; // qwen3.8:27b
+"Network interface changed" = "رابط شبکه تغییر کرد"; // qwen3.8:27b
+"WiFi network changed" = "شبکه WiFi تغییر کرد"; // qwen3.8:27b
+"This will be visible in the text widget" = "این در ویجت متن قابل مشاهده خواهد بود"; // qwen3.8:27b
 
 // Battery
 "Source" = "منبع";
@@ -435,7 +471,6 @@
 "Battery Power" = "نیروی باتری";
 "Time" = "زمان";
 "Health" = "سلامت";
-"Amperage" = "آمپر";
 "Voltage" = "ولتاژ";
 "Cycles" = "دوره";
 "Temperature" = "دما";
@@ -465,9 +500,11 @@
 "On battery" = "روی باتری"; // gemma4:31b
 "Plugged in" = "متصل"; // gemma4:31b
 "Charging" = "در حال شارژ"; // gemma4:31b
+"Level" = "سطح"; // qwen3.8:27b
 
 // Bluetooth
 "No Bluetooth devices are available" = "هیچ دیوایس بلوتوثی در دسترس نیست";
+"Bluetooth threshold" = "آستانه Bluetooth"; // qwen3.8:27b
 
 // Clock
 "Time zone" = "منطقه زمانی"; // gemma4:31b
@@ -486,7 +523,7 @@
 "Based on utilization" = "بر اساس استفاده";
 "Based on pressure" = "بر اساس فشار";
 "Based on cluster" = "بر اساس کلاستر";
-"System accent" = "اکنست سیستم";
+"System accent" = "اکسنت سیستم";
 "Monochrome accent" = "اکسنت تک‌رنگ";
 "Clear" = "روشن";
 "White" = "سفید";
@@ -514,3 +551,25 @@
 "Pink" = "صورتی";
 "Teal" = "کله غازی";
 "Indigo" = "نیلی";
+
+// System Stats
+"Authorization" = "احراز هویت";
+"Identificator" = "شناسه"; // qwen3.8:27b
+"Plan" = "طرح اشتراک";
+"Monitoring" = "پایش"; // qwen3.8:27b
+"Modules" = "ماژول‌ها";
+"Control" = "کنترل"; // qwen3.8:27b
+"Update" = "به‌روزرسانی"; // qwen3.8:27b
+"Sign in" = "ورود"; // qwen3.8:27b
+"Sign out" = "خروج"; // qwen3.8:27b
+"Deregister" = "لغو ثبت"; // qwen3.8:27b
+"Hosts" = "میزبان‌ها"; // qwen3.8:27b
+"Machines" = "دستگاه‌ها"; // qwen3.8:27b
+"No hosts yet" = "هنوز میزبانی وجود ندارد"; // qwen3.8:27b
+"No machines yet" = "هنوز دستگاهی وجود ندارد"; // qwen3.8:27b
+"Get notified when a device goes offline or hits a threshold" = "خبردار شوید وقتی دستگاهی آفلاین شود یا به آستانه برسد"; // qwen3.8:27b
+"It is not recommended to enable remote control unless you know what you are doing." = "توصیه نمی‌شود که کنترل از راه دور را فعال کنید مگر اینکه بدانید چه کاری انجام می‌دهید."; // qwen3.8:27b
+"Live CPU, RAM, disk and network metrics" = "شاخص‌های زنده CPU، RAM، دیسک و شبکه"; // qwen3.8:27b
+"Login to System Stats to see your devices" = "برای مشاهده دستگاه‌های خود به System Stats وارد شوید"; // qwen3.8:27b
+"Monitor HTTP, ICMP and custom endpoints" = "پایش HTTP، ICMP و نقاط پایانی سفارشی"; // qwen3.8:27b
+"Monitor and control your Macs from anywhere. Sign in to your System Stats account to see all your devices and hosts in one place." = "Mac‌های خود را از هر جایی پایش و کنترل کنید. برای مشاهده همه دستگاه‌ها و میزبان‌های خود در یک مکان، وارد حساب System Stats خود شوید."; // qwen3.8:27b

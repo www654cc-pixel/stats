@@ -84,14 +84,12 @@ public class Portal: NSStackView, Portal_p, CombinedSensorsPortal {
             self.list = [:]
         }
         
-        var width: CGFloat = self.frame.width - self.edgeInsets.left - self.edgeInsets.right
-        if list.count >= 4 {
-            width -= self.container.scrollWidth ?? Constants.Popup.margins
-        }
+        let width: CGFloat = self.frame.width - self.edgeInsets.left - self.edgeInsets.right
         list.forEach { s in
             let v = ValueSensorView(s, width: width, callback: {})
             v.update(self.formattedValue(s))
             self.container.stackView.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: self.container.stackView.widthAnchor).isActive = true
             self.list[s.key] = v
         }
     }

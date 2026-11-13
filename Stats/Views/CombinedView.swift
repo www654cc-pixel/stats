@@ -23,13 +23,17 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private var menuBarItem: NSStatusItem? = nil
     private var view: NSView = NSView(frame: NSRect(x: 0, y: 0, width: 0, height: Constants.Widget.height))
     private var popup: PopupWindow? = nil
+    private let summary: CombinedSummaryWidget = CombinedSummaryWidget()
     private var powerTimer: Timer? = nil
     private var popupVisible: Bool = false
 
     private var status: Bool {
-        Store.shared.bool(key: "CombinedModules", defaultValue: false)
+        Store.shared.bool(key: "CombinedModules", defaultValue: false) && !Store.shared.bool(key: "pause", defaultValue: false)
     }
-    // when enabled, the menu bar shows a single fixed icon instead of inline widgets
+    // Fork dashboard mode: the menu bar shows a single live system-power icon
+    // and opens the wide overview panel. It takes precedence over upstream's
+    // "Menu bar" display picker (widgets / app icon / bars / rings / dial),
+    // which applies only while this switch is off.
     private var singleIcon: Bool {
         Store.shared.bool(key: "CombinedModules_icon", defaultValue: false)
     }
@@ -60,6 +64,12 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
                     })
                 }
             }
+            m.summaryCallback = { [weak self] module, value in
+                guard let self else { return }
+                self.summary.setValue(for: module, with: value)
+                guard self.status, !self.singleIcon, CombinedModulesWidget.current.isSummaryWidget else { return }
+                self.updateSummary()
+            }
         }
         
         self.popup = PopupWindow(title: localizedString("System Overview"), module: .combined, view: Popup()) { [weak self] state in
@@ -71,8 +81,8 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
                 // while the flag is active
                 if CommandLine.arguments.contains("--debug-open-popup") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                        guard let self, !(self.popup?.isVisible ?? false), let button = self.menuBarItem?.button else { return }
-                        self.togglePopup(button)
+                        guard let self, !(self.popup?.isVisible ?? false), self.menuBarItem != nil else { return }
+                        self.togglePopup()
                     }
                 }
             }
@@ -82,28 +92,34 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             self.enable()
         }
         
-        NotificationCenter.default.addObserver(self, selector: #selector(listenForOneView), name: .toggleOneView, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(listenForStateChange), name: .toggleOneView, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(listenForStateChange), name: .pause, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(listenForModuleRearrrange), name: .moduleRearrange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(listenCombinedModulesPopup), name: .combinedModulesPopup, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(listenForModule), name: .toggleModule, object: nil)
     }
     
     deinit {
         NotificationCenter.default.removeObserver(self, name: .toggleOneView, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .pause, object: nil)
         NotificationCenter.default.removeObserver(self, name: .moduleRearrange, object: nil)
-        NotificationCenter.default.removeObserver(self, name: .combinedModulesPopup, object: nil)
         NotificationCenter.default.removeObserver(self, name: .toggleModule, object: nil)
     }
     
     public func enable() {
-        if let old = self.menuBarItem {
-            NSStatusBar.system.removeStatusItem(old)
-        }
+        // enable() is re-entered on .toggleOneView to switch between the
+        // dashboard icon and the inline widgets, so tear the previous item
+        // down instead of returning early; this also keeps the status item
+        // unique (no duplicated menu bar icons).
+        self.removeStatusItem()
         self.menuBarItem = NSStatusBar.system.statusItem(withLength: 0)
         DispatchQueue.main.async(execute: {
             self.menuBarItem?.autosaveName = "CombinedModules"
         })
         self.menuBarItem?.button?.toolTip = localizedString("Combined modules")
+        self.menuBarItem?.button?.setAccessibilityLabel(localizedString("Combined modules"))
+        self.menuBarItem?.button?.target = self
+        self.menuBarItem?.button?.action = #selector(self.handleClick)
+        self.menuBarItem?.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
 
         // debug/CI helper: `Stats --debug-open-popup` opens the combined
         // overview right after launch so it can be captured headlessly
@@ -111,8 +127,8 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         // BOTH modes — single-icon mode returns early below.
         if CommandLine.arguments.contains("--debug-open-popup") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-                guard let self, let button = self.menuBarItem?.button else { return }
-                self.togglePopup(button)
+                guard let self, self.menuBarItem != nil else { return }
+                self.togglePopup()
             }
         }
 
@@ -126,27 +142,6 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
 
         self.menuBarItem?.button?.addSubview(self.view)
         self.menuBarItem?.button?.image = NSImage()
-
-        if !self.combinedModulesPopup {
-            self.activeModules.forEach { (m: Module) in
-                m.menuBar.widgets.forEach { w in
-                    w.item.onClick = {
-                        if let window = w.item.window {
-                            NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: [
-                                "module": m.name,
-                                "widget": w.type,
-                                "origin": window.frame.origin,
-                                "center": window.frame.width/2
-                            ])
-                        }
-                    }
-                }
-            }
-        } else {
-            self.menuBarItem?.button?.target = self
-            self.menuBarItem?.button?.action = #selector(self.togglePopup)
-            self.menuBarItem?.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        }
         
         DispatchQueue.main.async(execute: {
             self.recalculate()
@@ -154,33 +149,28 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     }
     
     public func disable() {
-        self.activeModules.forEach { (m: Module) in
-            m.menuBar.widgets.forEach { w in
-                w.item.onClick = nil
-            }
-        }
+        self.popup?.setIsVisible(false)
+        self.removeStatusItem()
+    }
+
+    private func removeStatusItem() {
         self.powerTimer?.invalidate()
         self.powerTimer = nil
         if let item = self.menuBarItem {
             NSStatusBar.system.removeStatusItem(item)
         }
         self.menuBarItem = nil
+        self.lastPowerImageText = ""
     }
 
     private func setupSingleIconView() {
         guard let portal = self.powerPortal(), portal.lastPowerValue != nil else {
             self.menuBarItem?.button?.image = self.icon()
             self.menuBarItem?.length = 30
-            self.menuBarItem?.button?.target = self
-            self.menuBarItem?.button?.action = #selector(self.togglePopup)
-            self.menuBarItem?.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
             return
         }
 
         self.menuBarItem?.length = 36
-        self.menuBarItem?.button?.target = self
-        self.menuBarItem?.button?.action = #selector(self.togglePopup)
-        self.menuBarItem?.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
 
         self.refreshPowerIcon()
         self.powerTimer?.invalidate()
@@ -194,6 +184,7 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private var lastPowerImageText: String = ""
 
     private func refreshPowerIcon() {
+        guard self.singleIcon, self.menuBarItem != nil else { return }
         guard let portal = self.powerPortal(), let value = portal.lastPowerValue else {
             self.menuBarItem?.button?.image = self.icon()
             return
@@ -255,8 +246,22 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     }
 
     private func recalculate() {
-        guard !self.singleIcon else { return }
+        guard self.status, self.menuBarItem != nil, !self.singleIcon else { return }
         self.view.subviews.forEach({ $0.removeFromSuperview() })
+        self.menuBarItem?.button?.toolTip = localizedString("Combined modules")
+        self.menuBarItem?.button?.setAccessibilityLabel(localizedString("Combined modules"))
+        
+        if CombinedModulesWidget.current.isSummaryWidget {
+            self.updateSummary()
+            return
+        }
+        
+        if CombinedModulesWidget.current == .icon {
+            self.view.addSubview(AppIcon())
+            self.view.setFrameSize(NSSize(width: AppIcon.size.width, height: self.view.frame.height))
+            self.menuBarItem?.length = AppIcon.size.width
+            return
+        }
 
         let visibleModules = self.activeModules.filter({ !$0.menuBar.activeWidgets.isEmpty })
         var w: CGFloat = 0
@@ -264,10 +269,7 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             if i != 0 {
                 w += self.spacing
                 if self.separator {
-                    let separator = NSView(frame: NSRect(x: w, y: 3, width: 1, height: Constants.Widget.height-6))
-                    separator.wantsLayer = true
-                    separator.layer?.backgroundColor = (separator.isDarkMode ? NSColor.white : NSColor.black).cgColor
-                    self.view.addSubview(separator)
+                    self.view.addSubview(SeparatorLineView(frame: NSRect(x: w, y: 3, width: 1, height: Constants.Widget.height-6)))
                     w += 3 + self.spacing
                 }
             }
@@ -279,7 +281,61 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         self.menuBarItem?.length = w
     }
     
-    @objc private func togglePopup(_ sender: NSButton) {
+    private func updateSummary() {
+        guard self.menuBarItem != nil, !self.singleIcon else { return }
+        let list = self.activeModules.filter({ $0.config.hasSummary })
+        
+        if list.isEmpty {
+            self.view.subviews.forEach({ $0.removeFromSuperview() })
+            self.view.addSubview(AppIcon())
+            self.view.setFrameSize(NSSize(width: AppIcon.size.width, height: self.view.frame.height))
+            self.menuBarItem?.length = AppIcon.size.width
+            self.menuBarItem?.button?.toolTip = localizedString("Combined modules")
+            self.menuBarItem?.button?.setAccessibilityLabel(localizedString("Combined modules"))
+            return
+        }
+        
+        if self.summary.superview == nil {
+            self.view.subviews.forEach({ $0.removeFromSuperview() })
+            self.view.addSubview(self.summary)
+        }
+        
+        self.summary.update(list)
+        self.view.setFrameSize(self.summary.frame.size)
+        self.menuBarItem?.length = self.summary.frame.width
+        
+        self.menuBarItem?.button?.toolTip = self.summary.toolTip
+        self.menuBarItem?.button?.setAccessibilityLabel(self.summary.toolTip)
+    }
+    
+    @objc private func handleClick() {
+        if self.singleIcon || CombinedModulesWidget.current != .widgets || self.combinedModulesPopup {
+            self.togglePopup()
+        } else {
+            self.openModulePopup()
+        }
+    }
+    
+    private func openModulePopup() {
+        guard let window = self.menuBarItem?.button?.window else { return }
+        let location = self.view.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let visibleModules = self.activeModules.filter({ !$0.menuBar.activeWidgets.isEmpty })
+        guard let module = visibleModules.last(where: { $0.menuBar.view.frame.minX <= location.x }) ?? visibleModules.first else { return }
+        
+        var userInfo: [String: Any] = [
+            "module": module.name,
+            "origin": window.frame.origin,
+            "center": window.frame.width/2
+        ]
+        let widgetLocation = module.menuBar.view.convert(location, from: self.view)
+        let widgets = module.menuBar.activeWidgets
+        if let widget = widgets.last(where: { $0.item.frame.minX <= widgetLocation.x }) ?? widgets.first {
+            userInfo["widget"] = widget.type
+        }
+        NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: userInfo)
+    }
+    
+    private func togglePopup() {
         guard let popup = self.popup, let item = self.menuBarItem, let window = item.button?.window else { return }
 
         // Clicking the status item while the popup is open first makes the
@@ -289,11 +345,12 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             return
         }
 
-        let openedWindows = NSApplication.shared.windows.filter{ $0 is NSPanel }
-        openedWindows.forEach{ $0.setIsVisible(false) }
-
         if !popup.isVisible {
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            // Close any module popup that is still open; the PopupWindow is
+            // itself an NSPanel now (upstream #3619), so exclude it.
+            NSApplication.shared.windows
+                .filter { $0 is NSPanel && $0 !== popup }
+                .forEach { $0.setIsVisible(false) }
             
             popup.contentView?.invalidateIntrinsicContentSize()
             
@@ -312,7 +369,10 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             }
             
             popup.setFrameOrigin(NSPoint(x: x, y: y))
-            popup.makeKeyAndOrderFront(nil)
+            // Non-activating panel: show and take key without activating the
+            // app, which avoids the flicker upstream fixed in #3619.
+            popup.orderFrontRegardless()
+            popup.makeKey()
             self.popupVisible = true
         } else {
             popup.orderOut(nil)
@@ -320,7 +380,7 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         }
     }
     
-    @objc private func listenForOneView(_ notification: Notification) {
+    @objc private func listenForStateChange(_ notification: Notification) {
         guard notification.userInfo?["module"] == nil else { return }
         
         if self.status {
@@ -334,58 +394,170 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         self.recalculate()
     }
     
-    @objc private func listenCombinedModulesPopup() {
-        if !self.combinedModulesPopup {
-            self.activeModules.forEach { (m: Module) in
-                m.menuBar.widgets.forEach { w in
-                    w.item.onClick = {
-                        if let window = w.item.window {
-                            NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: [
-                                "module": m.name,
-                                "widget": w.type,
-                                "origin": window.frame.origin,
-                                "center": window.frame.width/2
-                            ])
-                        }
-                    }
-                }
-            }
-            self.menuBarItem?.button?.action = nil
-        } else {
-            self.activeModules.forEach { (m: Module) in
-                m.menuBar.widgets.forEach { w in
-                    w.item.onClick = nil
-                }
-            }
-            
-            self.menuBarItem?.button?.target = self
-            self.menuBarItem?.button?.action = #selector(self.togglePopup)
-            self.menuBarItem?.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        }
-    }
-    
     @objc private func listenForModule(_ notification: Notification) {
-        guard let name = notification.userInfo?["module"] as? String,
+        guard self.status, self.singleIcon,
+              let name = notification.userInfo?["module"] as? String,
               let state = notification.userInfo?["state"] as? Bool,
               state,
               let module = self.activeModules.first(where: { $0.name == name }) else { return }
+        // the dashboard icon replaces every module's inline widgets
+        module.menuBar.disable()
+    }
+}
+
+private class CombinedSummaryWidget: NSView {
+    private var values: [(ModuleType, Double?)] = []
+    
+    private var color: NSColor { self.isDarkMode ? .white : .black }
+    
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
         
-        if self.singleIcon {
-            module.menuBar.disable()
-        } else {
-            module.menuBar.widgets.forEach { w in
-                w.item.onClick = {
-                    if let window = w.item.window {
-                        NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: [
-                            "module": module.name,
-                            "widget": w.type,
-                            "origin": window.frame.origin,
-                            "center": window.frame.width/2
-                        ])
-                    }
+        switch CombinedModulesWidget.current {
+        case .rings: self.drawRings()
+        case .dial: self.drawDial()
+        default: self.drawBars()
+        }
+    }
+    
+    private func color(for value: Double?, moduleType: ModuleType) -> NSColor {
+        guard let value else { return self.color }
+        return (moduleType == .battery ? value < 0.1 : value > 0.9) ? .systemRed : self.color
+    }
+    
+    private func drawBars() {
+        let height: CGFloat = min(16, self.bounds.height - 4)
+        let width = CGFloat(self.values.count) * 6 - 2
+        let origin = ((self.bounds.width - width) / 2).rounded()
+        let y = ((self.bounds.height - height) / 2).rounded()
+        
+        for (i, (module, value)) in self.values.enumerated() {
+            let color = self.color(for: value, moduleType: module)
+            let rect = NSRect(x: origin + CGFloat(i) * 6, y: y, width: 4, height: height)
+            let track = NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1)
+            color.withAlphaComponent(0.25).setFill()
+            track.fill()
+            
+            if let value, value > 0 {
+                let fill = NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: height * CGFloat(value))
+                NSGraphicsContext.saveGraphicsState()
+                track.addClip()
+                color.setFill()
+                NSBezierPath(rect: fill).fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+    }
+    
+    private func drawRings() {
+        guard !self.values.isEmpty else { return }
+        let diameter = min(20, self.bounds.height - 2)
+        let spacing = min(3, diameter / (CGFloat(self.values.count) * 2))
+        let lineWidth = spacing - 0.5
+        let center = NSPoint(x: self.bounds.midX, y: self.bounds.midY)
+        
+        for (i, (module, value)) in self.values.enumerated() {
+            let color = self.color(for: value, moduleType: module)
+            let radius = (diameter - lineWidth) / 2 - CGFloat(i) * spacing
+            let track = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+            track.lineWidth = lineWidth
+            color.withAlphaComponent(0.25).setStroke()
+            track.stroke()
+            
+            if let value, value > 0 {
+                color.setStroke()
+                if value == 1 {
+                    track.stroke()
+                } else {
+                    let fill = NSBezierPath()
+                    fill.lineWidth = lineWidth
+                    fill.lineCapStyle = .round
+                    fill.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - CGFloat(value) * 360, clockwise: true)
+                    fill.stroke()
                 }
             }
         }
+    }
+    
+    private func drawDial() {
+        guard !self.values.isEmpty else { return }
+        let lineWidth: CGFloat = 2.5
+        let radius = (min(20, self.bounds.height - 2) - lineWidth) / 2
+        let center = NSPoint(x: self.bounds.midX, y: self.bounds.midY)
+        let segment = 360 / CGFloat(self.values.count)
+        let gap: CGFloat = self.values.count > 1 ? 32 : 0
+        
+        for (i, (module, value)) in self.values.enumerated() {
+            let color = self.color(for: value, moduleType: module)
+            let start = 90 - CGFloat(i) * segment - gap / 2
+            let length = segment - gap
+            let track = NSBezierPath()
+            track.lineWidth = lineWidth
+            track.lineCapStyle = .round
+            track.appendArc(withCenter: center, radius: radius, startAngle: start, endAngle: start - length, clockwise: true)
+            color.withAlphaComponent(0.25).setStroke()
+            track.stroke()
+            
+            if let value, value > 0 {
+                let fill = NSBezierPath()
+                fill.lineWidth = lineWidth
+                fill.lineCapStyle = .round
+                fill.appendArc(withCenter: center, radius: radius, startAngle: start, endAngle: start - length * CGFloat(value), clockwise: true)
+                color.setStroke()
+                fill.stroke()
+            }
+        }
+    }
+    
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        self.needsDisplay = true
+    }
+    
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    
+    fileprivate func setValue(for module: ModuleType, with value: Double?) {
+        let value = value.flatMap({ $0.isFinite ? min(max($0, 0), 1) : nil })
+        if let index = self.values.firstIndex(where: { $0.0 == module }) {
+            self.values[index].1 = value
+        } else {
+            self.values.append((module, value))
+        }
+    }
+    
+    fileprivate func update(_ list: [Module]) {
+        self.values = list.map { module in
+            (module.moduleType, self.values.first(where: { $0.0 == module.moduleType })?.1)
+        }
+        let width: CGFloat = CombinedModulesWidget.current == .bars ? max(22, CGFloat(self.values.count) * 6 + 2) : 22
+        self.setFrameSize(NSSize(width: width, height: Constants.Widget.height))
+        self.toolTip = list.map { module in
+            let value = self.values.first(where: { $0.0 == module.moduleType })?.1.map({ "\(Int($0 * 100))%" }) ?? localizedString("Unknown")
+            return "\(localizedString(module.name)): \(value)"
+        }.joined(separator: "\n")
+        self.needsDisplay = true
+    }
+}
+
+private class SeparatorLineView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        self.wantsLayer = true
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    override func updateLayer() {
+        self.layer?.backgroundColor = (self.isDarkMode ? NSColor.white : NSColor.black).cgColor
+    }
+    
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        self.needsDisplay = true
     }
 }
 

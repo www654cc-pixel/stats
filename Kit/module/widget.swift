@@ -27,8 +27,9 @@ public enum widget_t: String {
     case tachometer = "tachometer"
     case state = "state"
     case text = "text"
+    case icon = "icon"
     
-    public func new(module: String, config: NSDictionary, defaultWidget: widget_t) -> SWidget? {
+    public func new(module: String, config: NSDictionary, defaultWidget: widget_t, icon: NSImage? = nil) -> SWidget? {
         guard let widgetConfig: NSDictionary = config[self.rawValue] as? NSDictionary else { return nil }
         
         var image: NSImage? = nil
@@ -76,12 +77,16 @@ public enum widget_t: String {
             preview = DotWidget(title: module, config: widgetConfig, preview: true)
             item = DotWidget(title: module, config: widgetConfig, preview: false)
         case .text:
-            preview = TextWidget(title: module, config: widgetConfig, preview: true)
-            item = TextWidget(title: module, config: widgetConfig, preview: false)
+            preview = TextWidget(title: module, preview: true)
+            item = TextWidget(title: module, preview: false)
+        case .icon:
+            preview = IconWidget(title: module, config: widgetConfig, icon: icon, preview: true)
+            item = IconWidget(title: module, config: widgetConfig, icon: icon, preview: false)
+            image = icon?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)) ?? icon
         default: break
         }
         
-        if let view = preview {
+        if image == nil, let view = preview {
             var width: CGFloat = view.bounds.width
             
             switch preview {
@@ -142,6 +147,7 @@ public enum widget_t: String {
         case .tachometer: return localizedString("Tachometer widget")
         case .state: return localizedString("State widget")
         case .text: return localizedString("Text widget")
+        case .icon: return localizedString("Icon widget")
         default: return ""
         }
     }
@@ -215,7 +221,7 @@ open class WidgetWrapper: NSView, widget_p {
     
     public func redraw() {
         DispatchQueue.main.async { [weak self] in
-            self?.display()
+            self?.needsDisplay = true
         }
     }
     
@@ -328,13 +334,9 @@ public class SWidget {
     
     public func setMenuBarItem(state: Bool) {
         if state {
-            if self.keepMenuBarPosition {
-                restoreNSStatusItemPosition(id: "\(self.module)_\(self.type.rawValue)")
-            }
             DispatchQueue.main.async(execute: {
-                if let old = self.menuBarItem {
-                    NSStatusBar.system.removeStatusItem(old)
-                }
+                guard self.menuBarItem == nil else { return }
+                restoreNSStatusItemPosition(id: "\(self.module)_\(self.type.rawValue)")
                 self.menuBarItem = NSStatusBar.system.statusItem(withLength: self.item.frame.width)
                 DispatchQueue.main.async(execute: {
                     self.menuBarItem?.autosaveName = "\(self.module)_\(self.type.rawValue)"
@@ -355,9 +357,10 @@ public class SWidget {
                 self.menuBarItem?.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
             })
         } else {
+            let preservePosition = self.keepMenuBarPosition || Store.shared.bool(key: "CombinedModules", defaultValue: false)
             DispatchQueue.main.async(execute: {
                 guard let item = self.menuBarItem else { return }
-                if self.keepMenuBarPosition {
+                if preservePosition {
                     saveNSStatusItemPosition(id: "\(self.module)_\(self.type.rawValue)")
                 }
                 NSStatusBar.system.removeStatusItem(item)
@@ -483,6 +486,7 @@ public class MenuBar {
     private func setupMenuBarItem(_ state: Bool) {
         DispatchQueue.main.async(execute: {
             if state && self.active {
+                guard self.menuBarItem == nil else { return }
                 restoreNSStatusItemPosition(id: self.moduleName)
                 if let old = self.menuBarItem {
                     NSStatusBar.system.removeStatusItem(old)
@@ -549,11 +553,13 @@ public class MenuBar {
         if self.combinedModules {
             self.oneView = true
             self.setupMenuBarItem(false)
-        } else if self.active {
-            self.oneView = Store.shared.bool(key: "\(self.moduleName)_oneView", defaultValue: self.oneView)
-            self.setupMenuBarItem(self.oneView)
+        } else {
+            self.oneView = Store.shared.bool(key: "\(self.moduleName)_oneView", defaultValue: false)
+            self.setupMenuBarItem(self.oneView && self.active)
         }
         
+        guard self.active else { return }
+
         self.activeWidgets.forEach { (w: SWidget) in
             w.enable()
         }

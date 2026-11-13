@@ -77,7 +77,7 @@ open class PopupWrapper: NSStackView, Popup_p {
     }
 }
 
-public class PopupWindow: NSWindow, NSWindowDelegate {
+public class PopupWindow: NSPanel, NSWindowDelegate {
     private let viewController: PopupViewController
     // Interactive child surfaces such as an NSMenu temporarily take key status.
     // Callers can suspend auto-dismiss while those surfaces are tracking.
@@ -105,7 +105,9 @@ public class PopupWindow: NSWindow, NSWindowDelegate {
             // faint full-window sheet even when contentView is transparent.
             // The combined dashboard must be truly frameless so only its
             // individual glass controls participate in composition.
-            styleMask: module == .combined ? [.borderless] : [.titled, .fullSizeContentView],
+            // Upstream moved popups to a non-activating NSPanel (#3619) to
+            // avoid flicker when switching popups; keep that for both styles.
+            styleMask: module == .combined ? [.borderless, .nonactivatingPanel] : [.titled, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: true
         )
@@ -119,7 +121,8 @@ public class PopupWindow: NSWindow, NSWindowDelegate {
         self.titleVisibility = .hidden
         self.contentViewController = self.viewController
         self.titlebarAppearsTransparent = true
-        self.animationBehavior = .default
+        self.animationBehavior = .none
+        self.hidesOnDeactivate = false
         self.collectionBehavior = .moveToActiveSpace
         self.backgroundColor = .clear
         self.isOpaque = module != .combined
@@ -161,6 +164,13 @@ public class PopupWindow: NSWindow, NSWindowDelegate {
         super.makeKeyAndOrderFront(sender)
         // Re-ordering an existing borderless window does not reliably invoke
         // viewWillAppear, so explicitly resume its popup lifecycle.
+        self.viewController.setPresented(true)
+    }
+
+    public override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        // Upstream shows popups with orderFrontRegardless() + makeKey() on the
+        // non-activating panel; resume the popup lifecycle on that path too.
         self.viewController.setPresented(true)
     }
 
@@ -358,10 +368,7 @@ internal class PopupView: NSView {
         self.setFrameSize(size)
         self.foreground.setFrameSize(size)
         self.background.setFrameSize(size)
-        self.body.setFrameSize(NSSize(
-            width: size.width - (Constants.Popup.margins*2) + (isScrollVisible ? 20 : 0),
-            height: size.height - self.chromeHeight - (Constants.Popup.margins*2)
-        ))
+        self.resizeBody(size, scrollVisible: isScrollVisible)
         self.header.setFrameOrigin(NSPoint(x: 0, y: size.height - self.chromeHeight))
         
         if let view = view {
@@ -426,10 +433,7 @@ internal class PopupView: NSView {
         self.window?.setContentSize(windowSize)
         self.foreground.setFrameSize(windowSize)
         self.background.setFrameSize(windowSize)
-        self.body.setFrameSize(NSSize(
-            width: windowSize.width - (Constants.Popup.margins*2) + (isScrollVisible ? 20 : 0),
-            height: windowSize.height - self.chromeHeight - (Constants.Popup.margins*2)
-        ))
+        self.resizeBody(windowSize, scrollVisible: isScrollVisible)
         self.header.setFrameOrigin(NSPoint(
             x: self.header.frame.origin.x,
             y: self.body.frame.height + (Constants.Popup.margins*2)
@@ -443,7 +447,17 @@ internal class PopupView: NSView {
             ))
         }
     }
-
+    
+    private func resizeBody(_ windowSize: NSSize, scrollVisible: Bool) {
+        let offset: CGFloat = scrollVisible ? 20 : 0
+        let isRTL = self.body.userInterfaceLayoutDirection == .rightToLeft
+        self.body.frame = NSRect(
+            x: Constants.Popup.margins - (isRTL ? offset : 0),
+            y: Constants.Popup.margins,
+            width: windowSize.width - (Constants.Popup.margins*2) + offset,
+            height: windowSize.height - self.chromeHeight - (Constants.Popup.margins*2)
+        )
+    }
 }
 
 internal class HeaderView: NSStackView {

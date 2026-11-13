@@ -650,7 +650,7 @@ internal class ClockView: NSStackView {
 
         self.tzField.font = NSFont.systemFont(ofSize: nameSize, weight: .medium)
         self.tzField.textColor = .tertiaryLabelColor
-        self.tzField.alignment = .right
+        self.tzField.alignment = .trailing
         self.tzField.lineBreakMode = .byTruncatingTail
         self.tzField.cell?.truncatesLastVisibleLine = true
         self.tzField.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -672,7 +672,7 @@ internal class ClockView: NSStackView {
         
         self.dateField.font = NSFont.systemFont(ofSize: nameSize, weight: .regular)
         self.dateField.textColor = .tertiaryLabelColor
-        self.dateField.alignment = .right
+        self.dateField.alignment = .trailing
         self.dateField.lineBreakMode = .byTruncatingTail
         self.dateField.cell?.truncatesLastVisibleLine = true
         self.dateField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

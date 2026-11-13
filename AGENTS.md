@@ -4,8 +4,8 @@ Personal fork of [exelban/stats](https://github.com/exelban/stats) (macOS menu b
 system monitor). Custom work is maintained on branch `master` (consolidated on
 2026-09-04 from `feature/perf-optimizations`, which was deleted after the
 fast-forward merge; `origin/master` now carries the full fork history),
-rebased/re-applied on top of upstream releases (last base: v3.0.9, upstream
-722f0fe1). The user runs
+rebased/re-applied on top of upstream releases (last base: post-v3.0.26,
+upstream cb9317e2, merged 2026-11-13 on `merge/upstream-2026-11`). The user runs
 this build daily on an Apple Silicon M5 MacBook, macOS 27, system language zh-Hans.
 
 ## Custom features (not in upstream)
@@ -14,6 +14,13 @@ All are part of the "Combined modules" single-icon dashboard: the menu bar colla
 to one icon (`CombinedModules_icon` store key) showing live system power; clicking it
 opens a wide overview panel (`Popup` in `Stats/Views/CombinedView.swift`).
 
+- **Dashboard vs upstream display picker**: upstream added a "Menu bar" picker
+  (`CombinedModules_display`: widgets / app icon / bars / rings / dial). The
+  fork's "Single icon" switch (`CombinedModules_icon`) takes precedence: while
+  it is on, `CombinedView` shows the live power icon + overview panel and the
+  picker, spacing, separator and "combined details" rows are hidden. The
+  picker applies only when the switch is off. Popups are non-activating
+  `NSPanel`s (upstream #3619); the dashboard panel is borderless.
 - **Overview panel** (`Stats/Views/CombinedView.swift`): a single-page ~972 pt
   dashboard — top bar (title), six metric tiles, the power
   card beside the world clock, the calendar beside the 2x2 quota grid, and a
