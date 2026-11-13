@@ -102,7 +102,8 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
     }
 
     private func inputField(id: String, value: String, placeholder: String) -> NSView {
-        let field: NSTextField = NSTextField()
+        // API keys: mask them so they are not readable over a shoulder or a screen share
+        let field: NSTextField = NSSecureTextField()
         field.identifier = NSUserInterfaceItemIdentifier(id)
         field.widthAnchor.constraint(equalToConstant: 280).isActive = true
         field.font = NSFont.systemFont(ofSize: 12, weight: .regular)
@@ -130,6 +131,13 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
             return
         }
         Store.shared.set(key: id, value: value)
+        // Debounce: one fetch after typing/pasting settles instead of one
+        // request per keystroke with a partial key.
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(self.keyEditingSettled), object: nil)
+        self.perform(#selector(self.keyEditingSettled), with: nil, afterDelay: 0.8)
+    }
+
+    @objc private func keyEditingSettled() {
         self.callback()
     }
 
