@@ -734,3 +734,13 @@
 "Login to System Stats to see your devices" = "登录 System Stats 以查看您的设备"; // qwen3.8:27b
 "Monitor HTTP, ICMP and custom endpoints" = "监控 HTTP、ICMP 和自定义端点"; // qwen3.8:27b
 "Monitor and control your Macs from anywhere. Sign in to your System Stats account to see all your devices and hosts in one place." = "随时随地监控和控制你的 Mac。登录你的 System Stats 账户，即可在一个地方查看所有设备和主机。"; // qwen3.8:27b
+
+// Fork dashboard / merged combined-modules strings
+"Menu bar" = "菜单栏";
+"Render" = "渲染";
+"Single icon" = "单图标仪表盘";
+"timeout" = "超时";
+"App icon" = "应用图标";
+"Mini bars" = "迷你柱状图";
+"Concentric rings" = "同心圆环";
+"Arc dial" = "弧形表盘";
