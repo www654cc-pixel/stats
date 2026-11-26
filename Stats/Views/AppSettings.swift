@@ -278,7 +278,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         
         self.planField?.stringValue = SystemStats.shared.plan?.rawValue.capitalized ?? "Free"
         self.setRemoteSettings(SystemStats.shared.isAuthorized)
-        
+
         var idx = self.updateSelector?.indexOfSelectedItem ?? 0
         if let items = self.updateSelector?.menu?.items {
             for (i, item) in items.enumerated() {

@@ -4,7 +4,7 @@
 //
 //  China's statutory holiday schedule as published by the State Council: which
 //  days are days off and which weekend days are shifted into make-up workdays.
-//  A year's schedule only appears the preceding November, so 2024-2026 ship
+//  A year's schedule only appears the preceding November, so 2024-2027 ship
 //  inside the binary and any other year is fetched on demand from the
 //  holiday-cn dataset and cached under Application Support.
 //
@@ -19,6 +19,12 @@ import Kit
 internal struct ChinaHoliday {
     internal let isOffDay: Bool
     internal let names: [String]
+}
+
+internal struct ChinaHolidayPeriod: Equatable {
+    internal let start: Date
+    internal let names: [String]
+    internal let days: Int
 }
 
 internal final class ChinaHolidayStore {
@@ -154,6 +160,40 @@ internal final class ChinaHolidayStore {
     2026-10-06|1|国庆节
     2026-10-07|1|国庆节
     2026-10-10|0|国庆节
+    2027-01-01|1|元旦
+    2027-01-02|1|元旦
+    2027-01-03|1|元旦
+    2027-01-31|0|春节
+    2027-02-05|1|春节
+    2027-02-06|1|春节
+    2027-02-07|1|春节
+    2027-02-08|1|春节
+    2027-02-09|1|春节
+    2027-02-10|1|春节
+    2027-02-11|1|春节
+    2027-02-12|1|春节
+    2027-02-13|1|春节
+    2027-02-14|0|春节
+    2027-04-03|1|清明节
+    2027-04-04|1|清明节
+    2027-04-05|1|清明节
+    2027-05-01|1|劳动节
+    2027-05-02|1|劳动节
+    2027-05-03|1|劳动节
+    2027-05-04|1|劳动节
+    2027-05-05|1|劳动节
+    2027-05-08|0|劳动节
+    2027-06-09|1|端午节
+    2027-09-15|1|中秋节
+    2027-09-26|0|国庆节
+    2027-10-01|1|国庆节
+    2027-10-02|1|国庆节
+    2027-10-03|1|国庆节
+    2027-10-04|1|国庆节
+    2027-10-05|1|国庆节
+    2027-10-06|1|国庆节
+    2027-10-07|1|国庆节
+    2027-10-09|0|国庆节
     """
 
     private let work = DispatchQueue(label: "eu.exelban.Stats.chinaHolidays", qos: .utility)
@@ -194,7 +234,7 @@ internal final class ChinaHolidayStore {
         self.work.async { [weak self] in
             guard let self else { return }
             if let text = try? String(contentsOf: self.cacheURL(year), encoding: .utf8) {
-                let parsed = self.parse(text)
+                let parsed = ChinaHolidayStore.parse(text)
                 if !parsed.isEmpty {
                     DispatchQueue.main.async { self.finish(year, parsed: parsed) }
                     return
@@ -206,6 +246,63 @@ internal final class ChinaHolidayStore {
             }
             self.fetch(year, mirror: 0)
         }
+    }
+
+    /// Statutory holiday runs left in `date`'s calendar year. A known year with
+    /// nothing left returns `[]`; an unknown year starts its load and returns
+    /// `nil` so callers can distinguish loading from an empty year.
+    internal func remainingDaysOff(onOrAfter date: Date) -> [ChinaHolidayPeriod]? {
+        let cal = Calendar.current
+        let year = cal.component(.year, from: date)
+        guard self.knownYears.contains(year) else {
+            self.ensure(year: year)
+            return nil
+        }
+
+        guard let yearStart = cal.date(from: DateComponents(year: year, month: 1, day: 1)),
+              let yearEnd = cal.date(byAdding: .year, value: 1, to: yearStart) else { return [] }
+        let today = cal.startOfDay(for: date)
+
+        var periods: [ChinaHolidayPeriod] = []
+        var runStart: Date?
+        var runNames: [String] = []
+        var runDays = 0
+        var previousDay: Date?
+
+        func finishRun() {
+            guard let start = runStart, runDays > 0,
+                  let end = cal.date(byAdding: .day, value: runDays - 1, to: start),
+                  end >= today else { return }
+            periods.append(ChinaHolidayPeriod(start: start, names: runNames, days: runDays))
+            runStart = nil
+            runNames = []
+            runDays = 0
+            previousDay = nil
+        }
+
+        var day = cal.startOfDay(for: yearStart)
+        while day < yearEnd {
+            if let entry = self.entries[ChinaHolidayStore.keyFormatter.string(from: day)], entry.isOffDay {
+                let continuous = runStart != nil &&
+                    previousDay == cal.date(byAdding: .day, value: -1, to: day) &&
+                    entry.names == runNames
+                if continuous {
+                    runDays += 1
+                } else {
+                    finishRun()
+                    runStart = day
+                    runNames = entry.names
+                    runDays = 1
+                }
+                previousDay = day
+            } else {
+                finishRun()
+            }
+            guard let next = cal.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        finishRun()
+        return periods
     }
 
     /// The next stretch of statutory days off on or after `date`: its first
@@ -261,7 +358,7 @@ internal final class ChinaHolidayStore {
         self.session.dataTask(with: request) { [weak self] data, response, _ in
             guard let self else { return }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let parsed = status == 200 ? data.map { self.parse(String(decoding: $0, as: UTF8.self)) } ?? [:] : [:]
+            let parsed = status == 200 ? data.map { ChinaHolidayStore.parse(String(decoding: $0, as: UTF8.self)) } ?? [:] : [:]
 
             guard !parsed.isEmpty else {
                 if status == 200 {
@@ -299,6 +396,11 @@ internal final class ChinaHolidayStore {
         "ChinaHolidays_lastFetch_\(year)"
     }
 
+    /// Parsed embedded schedule, independent of cache and network state.
+    internal static func bundledEntries() -> [String: ChinaHoliday] {
+        Self.parse(bundled)
+    }
+
     // MARK: - parsing
 
     /// Main thread: merges a freshly loaded year and tells the calendar.
@@ -312,7 +414,7 @@ internal final class ChinaHolidayStore {
     }
 
     private func merge(_ text: String) {
-        self.insert(self.parse(text))
+        self.insert(ChinaHolidayStore.parse(text))
     }
 
     private func insert(_ parsed: [String: ChinaHoliday]) {
@@ -323,7 +425,7 @@ internal final class ChinaHolidayStore {
     }
 
     /// Accepts both the bundled line format and the upstream JSON.
-    private func parse(_ text: String) -> [String: ChinaHoliday] {
+    private static func parse(_ text: String) -> [String: ChinaHoliday] {
         var result: [String: ChinaHoliday] = [:]
 
         if text.hasPrefix("{") {

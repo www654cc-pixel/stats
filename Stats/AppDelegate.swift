@@ -88,7 +88,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         self.parseArguments()
         self.configureLaunchAtLoginFromArguments()
         self.parseVersion()
-        SMCHelper.shared.checkForUpdate()
+        // Preview and XCTest instances must never request privileged SMC helper changes.
+        if !CombinedDebugOptions.shouldSkipSMCUpdate(arguments: CommandLine.arguments) {
+            SMCHelper.shared.checkForUpdate()
+        }
         self.setup {
             modules.reversed().forEach{ $0.mount() }
             self.modulesMounted = true

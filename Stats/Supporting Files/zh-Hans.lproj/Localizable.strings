@@ -586,6 +586,11 @@
 "Holiday countdown" = "距%0 %1 天";
 "Holiday remaining" = "%0 剩 %1 天";
 "Holiday range" = "%0 起 · 共 %1 天";
+"Holiday list" = "今年假期";
+"Holiday list tooltip" = "查看今年剩余的法定假期";
+"Holiday list title" = "今年假期";
+"Holiday list empty" = "今年已无剩余假期";
+"Holiday list loading" = "假期数据加载中…";
 "Quota remaining" = "剩余 %0%";
 "Quota stale" = "数据时间 %0 — 最近一次刷新失败：%1";
 "Quota updated at" = "更新于 %0";
@@ -675,3 +680,8 @@
 
 "Proxy current connection" = "当前连接";
 "Dashboard overview" = "总览";
+
+"Home Assistant" = "Home Assistant";
+"Home actions" = "家庭操作";
+"Home Assistant launcher description" = "在浏览器中打开家庭面板，设备管理和控制由 Home Assistant 完成。";
+"Open Home Assistant" = "打开 Home Assistant";

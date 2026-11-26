@@ -86,7 +86,7 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
             PreferencesRow("Codex 凭据来源",
                 component: label("自动读取 ~/.codex/auth.json")),
             PreferencesRow("OpenCode Go 凭据来源",
-                component: label("自动读取 ~/.local/share/opencode/auth.json")),
+                component: label("自动读取 ~/.local/share/opencode/auth.json（只读）")),
             PreferencesRow("DeepSeek 凭据来源",
                 component: label("未填写时读取 ~/.cc-switch/cc-switch.db（只读）"))
         ]))

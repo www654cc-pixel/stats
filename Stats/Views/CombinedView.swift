@@ -19,6 +19,32 @@ private func setTextIfChanged(_ field: NSTextField, _ text: String) {
     field.stringValue = text
 }
 
+internal enum CombinedDebugOptions {
+    // Preview windows are one-shot. Re-opening after dismissal traps users in a
+    // window they cannot close, so this is deliberately always false.
+    internal static let shouldReopenPopup = false
+
+    internal static func isPreview(arguments: [String]) -> Bool {
+        arguments.contains("--debug-open-popup") || arguments.contains("--debug-open-ha-page")
+    }
+
+    internal static func shouldAutoOpenPopup(arguments: [String]) -> Bool {
+        self.isPreview(arguments: arguments)
+    }
+
+    internal static func previewLifetime(arguments: [String]) -> TimeInterval? {
+        self.isPreview(arguments: arguments) ? 30 : nil
+    }
+
+    internal static func skipSMCUpdate(arguments: [String]) -> Bool {
+        self.isPreview(arguments: arguments)
+    }
+
+    internal static func shouldSkipSMCUpdate(arguments: [String]) -> Bool {
+        self.skipSMCUpdate(arguments: arguments) || NSClassFromString("XCTestCase") != nil
+    }
+}
+
 internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private var menuBarItem: NSStatusItem? = nil
     private var view: NSView = NSView(frame: NSRect(x: 0, y: 0, width: 0, height: Constants.Widget.height))
@@ -66,10 +92,8 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             self?.popupVisible = state
             if !state {
                 self?.refreshPowerIcon()
-                // debug capture mode: the panel closes as soon as the
-                // shell-launched agent resigns key, so keep re-opening it
-                // while the flag is active
-                if CommandLine.arguments.contains("--debug-open-popup") {
+                // Never reopen a dismissed preview. A closed preview stays closed.
+                if CombinedDebugOptions.shouldReopenPopup {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                         guard let self, !(self.popup?.isVisible ?? false), let button = self.menuBarItem?.button else { return }
                         self.togglePopup(button)
@@ -109,10 +133,15 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         // overview right after launch so it can be captured headlessly
         // (screencapture -l) without Accessibility-driven clicks. Must run in
         // BOTH modes — single-icon mode returns early below.
-        if CommandLine.arguments.contains("--debug-open-popup") {
+        if CombinedDebugOptions.shouldAutoOpenPopup(arguments: CommandLine.arguments) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                 guard let self, let button = self.menuBarItem?.button else { return }
                 self.togglePopup(button)
+            }
+        }
+        if let lifetime = CombinedDebugOptions.previewLifetime(arguments: CommandLine.arguments) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + lifetime) {
+                NSApplication.shared.terminate(nil)
             }
         }
 
@@ -391,21 +420,32 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
 
 // MARK: - Overview popup
 
-private class Popup: NSStackView, Popup_p {
-    fileprivate var keyboardShortcut: [UInt16] = []
-    fileprivate var sizeCallback: ((NSSize) -> Void)? = nil
+internal class Popup: NSStackView, Popup_p {
+    internal var keyboardShortcut: [UInt16] = []
+    internal var sizeCallback: ((NSSize) -> Void)? = nil
 
     private let power: PowerFlowPortal = PowerFlowPortal()
     private let tiles: MetricTilesGrid = MetricTilesGrid()
     private let calendar: CalendarPortal = CalendarPortal()
     private let stocks: StockPortal = StockPortal()
     private let proxy: ProxyPortal = ProxyPortal()
+    private let homeAssistant: HomeAssistantPortal
+    internal var dashboardOverride: Bool?
+    private var dashboard: Bool {
+        self.dashboardOverride ?? Store.shared.bool(key: "CombinedModules_icon", defaultValue: false)
+    }
     private let infoStrip: InfoStrip = InfoStrip()
     private let clockCard: ClockCard = ClockCard()
+    private var selectedPage: Int = CommandLine.arguments.contains("--debug-open-ha-page") ? 1 : 0
     private var refreshTimer: Timer?
     private var refreshTicker = 0
 
-    init() {
+    internal init(
+        dashboardOverride: Bool? = nil,
+        openHomeAssistantURL: ((URL) -> Void)? = nil
+    ) {
+        self.homeAssistant = HomeAssistantPortal(openURL: openHomeAssistantURL ?? { NSWorkspace.shared.open($0) })
+        self.dashboardOverride = dashboardOverride
         self.keyboardShortcut = Store.shared.array(key: "CombinedModules_popup_keyboardShortcut", defaultValue: []) as? [UInt16] ?? []
 
         super.init(frame: NSRect(x: 0, y: 0, width: Constants.Popup.width, height: 0))
@@ -438,8 +478,8 @@ private class Popup: NSStackView, Popup_p {
         NotificationCenter.default.removeObserver(self)
     }
 
-    fileprivate func settings() -> NSView? { return nil }
-    fileprivate func appear() {
+    internal func settings() -> NSView? { return nil }
+    internal func appear() {
         self.tiles.refresh()
         self.calendar.refresh()
         self.infoStrip.requestQuotaRefresh()
@@ -467,14 +507,15 @@ private class Popup: NSStackView, Popup_p {
         }
         self.proxy.start()
     }
-    fileprivate func disappear() {
+    internal func disappear() {
+        self.calendar.closeHolidays()
         self.refreshTimer?.invalidate()
         self.refreshTimer = nil
         self.power.stop()
         self.stocks.stop()
         self.proxy.stop()
     }
-    fileprivate func setKeyboardShortcut(_ binding: [UInt16]) {
+    internal func setKeyboardShortcut(_ binding: [UInt16]) {
         self.keyboardShortcut = binding
         Store.shared.set(key: "CombinedModules_popup_keyboardShortcut", value: binding)
     }
@@ -486,8 +527,8 @@ private class Popup: NSStackView, Popup_p {
     @objc private func reinit() {
         self.subviews.forEach({ $0.removeFromSuperview() })
 
+        let dashboard = self.dashboard
         let spacing = Design.gap
-        let dashboard = Store.shared.bool(key: "CombinedModules_icon", defaultValue: false)
         let columns = dashboard ? 3 : 2
         let columnWidth: CGFloat = dashboard ? 316 : Constants.Popup.width
         let width = CGFloat(columns) * columnWidth + CGFloat(columns - 1) * spacing
@@ -508,6 +549,13 @@ private class Popup: NSStackView, Popup_p {
 
         if dashboard {
             self.addArrangedSubview(self.topBar(width: width))
+
+            if self.selectedPage == 1 {
+                self.homeAssistant.setWidth(width)
+                self.addArrangedSubview(self.homeAssistant)
+                self.applySize(width: width)
+                return
+            }
 
             self.tiles.rebuild(width: width, gap: spacing)
             if !self.tiles.isEmpty {
@@ -562,6 +610,7 @@ private class Popup: NSStackView, Popup_p {
             let fallback: [Portal_p] = modules
                 .filter({ $0.enabled && $0.portal != nil && !Popup.coveredModules.contains($0.name) && $0.name != "Quota" })
                 .compactMap({ $0.portal })
+            let fallbackColumns = dashboard ? 3 : 2
             if !fallback.isEmpty {
                 let grid = NSGridView()
                 grid.rowSpacing = spacing
@@ -569,17 +618,17 @@ private class Popup: NSStackView, Popup_p {
                 var row: [NSView] = []
                 fallback.forEach { p in
                     row.append(p)
-                    if row.count == columns {
+                    if row.count == fallbackColumns {
                         grid.addRow(with: row)
                         row = []
                     }
                 }
                 if !row.isEmpty {
-                    while row.count < columns { row.append(NSView()) }
+                    while row.count < fallbackColumns { row.append(NSView()) }
                     grid.addRow(with: row)
                 }
-                for i in 0..<columns {
-                    grid.column(at: i).width = (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
+                for i in 0..<fallbackColumns {
+                    grid.column(at: i).width = (width - CGFloat(fallbackColumns - 1) * spacing) / CGFloat(fallbackColumns)
                     grid.column(at: i).xPlacement = .fill
                 }
                 for r in 0..<grid.numberOfRows {
@@ -603,7 +652,7 @@ private class Popup: NSStackView, Popup_p {
         self.applySize(width: width)
 
         // Capture layout diagnostics only for an explicit preview run.
-        guard CommandLine.arguments.contains("--debug-open-popup") else { return }
+        guard CombinedDebugOptions.isPreview(arguments: CommandLine.arguments) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self else { return }
             self.layoutSubtreeIfNeeded()
@@ -630,10 +679,51 @@ private class Popup: NSStackView, Popup_p {
         bar.applyCardStyle()
         bar.widthAnchor.constraint(equalToConstant: width).isActive = true
         bar.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        let title = NSTextField(labelWithString: localizedString("Dashboard overview"))
+        let title = NSTextField(labelWithString: localizedString(
+            self.selectedPage == 1 ? "Home actions" : "Dashboard overview"
+        ))
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         for view in [title, NSView()] { bar.addArrangedSubview(view) }
+
+        let pages = NSSegmentedControl(
+            labels: [localizedString("Dashboard overview"), localizedString("Home actions")],
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(self.switchPage(_:))
+        )
+        pages.selectedSegment = self.selectedPage
+        pages.identifier = NSUserInterfaceItemIdentifier("combined_page_selector")
+        pages.setAccessibilityIdentifier("combined_page_selector")
+        bar.addArrangedSubview(pages)
         return bar
+    }
+
+    @objc private func switchPage(_ sender: NSSegmentedControl) {
+        guard sender.selectedSegment >= 0 && sender.selectedSegment <= 1 else { return }
+        self.selectedPage = sender.selectedSegment
+        let popupTop = self.window?.frame.maxY
+        self.reinit()
+        self.clampPopupOriginToScreen()
+        if let window = self.window, let popupTop {
+            var origin = window.frame.origin
+            origin.y = popupTop - window.frame.height
+            window.setFrameOrigin(origin)
+        }
+    }
+
+    private func clampPopupOriginToScreen() {
+        guard let window = self.window else { return }
+        let screen = window.screen ?? NSScreen.main
+        guard let screen else { return }
+        var origin = window.frame.origin
+        let width = window.frame.width
+        if origin.x + width > screen.visibleFrame.maxX {
+            origin.x = screen.visibleFrame.maxX - width - 3
+        }
+        if origin.x < screen.visibleFrame.minX {
+            origin.x = screen.visibleFrame.minX + 3
+        }
+        window.setFrameOrigin(origin)
     }
 
     // size the stack to its real (constraint-driven) height so nothing gets compressed

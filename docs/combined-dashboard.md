@@ -63,10 +63,16 @@ adapter cannot cover the current load.
 
 - Calendar: full six-week grid with locale-aware labels, a stable Today state, the
   Chinese statutory holiday schedule (放假 / 调休补班 badges) resolved by
-  `ChinaHolidayStore`, and a countdown to the next stretch of days off in the
-  card's footer.
-- Quota: one Kimi key plus Codex and OpenCode Go account usage snapshots exposed
-  by the Quota module. The dashboard uses one vertical provider list.
+  `ChinaHolidayStore` (2024-2027 embedded, other years fetched on demand), and a
+  countdown to the next stretch of days off in the card's footer. The footer
+  looks across the year boundary (2027 元旦 can appear in late 2026), while the
+  "今年假期" popover lists only holiday intervals of the current calendar year
+  that have not yet ended, including an interval already in progress. On
+  2026-11-23 that list is empty: 2027's 元旦 is not mixed in.
+- Quota: configurable Kimi API key, plus Codex, OpenCode Go, and DeepSeek account
+  usage or balance snapshots exposed by the Quota module. Codex and OpenCode Go
+  read their existing credential files without copying credentials into Stats
+  preferences. The dashboard uses one vertical provider list.
 - Stocks: up to five `symbol=cost` entries (`sh` / `sz` / `hk` / `us`), configured
   in System Overview settings and stored only in local defaults. The Shanghai,
   Shenzhen, and ChiNext indices share the holdings' single batched Tencent quote
@@ -79,6 +85,12 @@ adapter cannot cover the current load.
   no currency conversion is performed.
 - Proxy: mihomo API at `127.0.0.1:9090`, including node switch, latency, and live
   throughput; hidden when the service is unreachable.
+- Home Assistant: the single-icon dashboard's second page is a simple entry card
+  with a house icon, a short description and an "Open Home Assistant" button.
+  Clicking it opens the fixed `https://ha.wangchangyu.top/` page in the system
+  default browser. Stats does not embed or duplicate HA device/room management,
+  scenes, polling, credentials, custom URLs or a browser view; all control and
+  organization stay in Home Assistant. Classic mode does not show this entry.
 - Launcher: user-selected application shortcuts.
 
 All user-facing strings must pass through `localizedString()` and be added to at

@@ -10,10 +10,49 @@
 //
 
 import XCTest
+import Cocoa
 import Kit
-import Quota
+@testable import Quota
 
 class KitTests: XCTestCase {
+    private func textField(in view: NSView, identifier: String) -> NSTextField? {
+        if let field = view as? NSTextField, field.identifier?.rawValue == identifier {
+            return field
+        }
+        for subview in view.subviews {
+            if let field = self.textField(in: subview, identifier: identifier) {
+                return field
+            }
+        }
+        return nil
+    }
+
+    func testOpenCodeKeyReturnsNilWithoutAuthFile() {
+        let missingAuthFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("missing-\(UUID().uuidString).json")
+
+        XCTAssertNil(QuotaReader.openCodeKey(authFile: missingAuthFile))
+    }
+
+    func testOpenCodeSettingsDoesNotOfferPlaintextCredentialOverride() {
+        let settings = Settings(.quota)
+        settings.load(widgets: [])
+
+        XCTAssertNil(self.textField(in: settings, identifier: "Quota_openCodeApiKey"))
+    }
+
+    func testOpenCodeKeyReadsOnlyAuthFile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("StatsTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let authFile = directory.appendingPathComponent("auth.json")
+        let json = #"{"opencode-go":{"type":"api","key":"sk-auth-file"}}"#
+        try Data(json.utf8).write(to: authFile)
+
+        XCTAssertEqual(QuotaReader.openCodeKey(authFile: authFile), "sk-auth-file")
+    }
+
     func testIsNewestVersion_release() throws {
         XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v2.11.0"))
         XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v2.11.1"))

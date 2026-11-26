@@ -589,6 +589,11 @@
 "Holiday countdown" = "%0 in %1 days";
 "Holiday remaining" = "%0: %1 days left";
 "Holiday range" = "From %0 · %1 days";
+"Holiday list" = "Holidays";
+"Holiday list tooltip" = "Remaining statutory holidays this year";
+"Holiday list title" = "Holidays this year";
+"Holiday list empty" = "No holidays left this year";
+"Holiday list loading" = "Loading holidays…";
 "Quota remaining" = "%0% remaining";
 "Quota stale" = "Data from %0 — last refresh failed: %1";
 "Quota updated at" = "Updated %0";
@@ -678,3 +683,8 @@
 
 "Proxy current connection" = "Connected via";
 "Dashboard overview" = "Overview";
+
+"Home Assistant" = "Home Assistant";
+"Home actions" = "Home actions";
+"Home Assistant launcher description" = "Open your home dashboard in the browser. Device organization and controls stay in Home Assistant.";
+"Open Home Assistant" = "Open Home Assistant";

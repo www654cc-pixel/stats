@@ -35,11 +35,14 @@ opens a wide overview panel (`Popup` in `Stats/Views/CombinedView.swift`).
   workdays from the State Council schedule — 放假 days get a red 休 badge (the
   festival name on the first day of the run), 补班 days a 班 one and a workday
   digit colour. The card's footer keeps a countdown to the next stretch of days
-  off on the right ("距中秋节 13 天", "国庆节 剩 3 天" while it runs) and shows
-  nothing while the schedule is unknown. 2024-2026 are embedded in the binary;
-  any other year is fetched on demand from the holiday-cn dataset (jsDelivr
-  mirror, raw GitHub fallback) and cached in
-  `~/Library/Application Support/Stats/china-holidays/`.
+  off on the right ("距中秋节 13 天", "国庆节 剩 3 天" while it runs), looking
+  into the next year when necessary and showing nothing while the schedule is
+  unknown. The "今年假期" button opens a popover listing the current calendar
+  year's holiday intervals that have not yet ended, including an interval
+  already in progress; on 2026-11-23 that list is empty and does not include
+  2027's 元旦. 2024-2027 are embedded in the binary; any other year is fetched
+  on demand from the holiday-cn dataset (jsDelivr mirror, raw GitHub fallback)
+  and cached in `~/Library/Application Support/Stats/china-holidays/`.
 - **Cross-module snapshots**: modules expose latest values to the Stats app target via
   protocols in `Kit/module/portal.swift` (`CombinedCPUPortal`, `CombinedRAMPortal`,
   `CombinedSensorsPortal` + `PowerFlowReading`). The Stats app target does NOT link

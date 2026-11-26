@@ -13,16 +13,21 @@
 import Cocoa
 import Kit
 
-internal class CalendarPortal: NSStackView {
+internal class CalendarPortal: NSStackView, NSPopoverDelegate {
     private var widthConstraint: NSLayoutConstraint?
     private var heightConstraint: NSLayoutConstraint?
 
     private let titleField = NSTextField(labelWithString: "")
     private let todayButton = NSButton()
+    private let holidaysButton = NSButton()
     private let weekdayRow = NSStackView()
     private let gridStack = NSStackView()
     private let footerField = NSTextField(labelWithString: "")
     private let nextField = NSTextField(labelWithString: "")
+
+    private var holidayPopover: NSPopover?
+    private var holidayController: HolidayListViewController?
+    private var remainingHolidays: [ChinaHolidayPeriod]? = nil // nil while the year's schedule loads
 
     private var cells: [DayCell] = []
     private var monthAnchor: Date = Date() // first day of the visible month
@@ -111,11 +116,20 @@ internal class CalendarPortal: NSStackView {
         self.todayButton.action = #selector(self.goToday)
         self.todayButton.toolTip = localizedString("Back to today")
 
+        self.holidaysButton.title = localizedString("Holiday list")
+        self.holidaysButton.bezelStyle = .inline
+        self.holidaysButton.controlSize = .small
+        self.holidaysButton.font = NSFont.systemFont(ofSize: 11)
+        self.holidaysButton.target = self
+        self.holidaysButton.action = #selector(self.toggleHolidayList)
+        self.holidaysButton.toolTip = localizedString("Holiday list tooltip")
+
         header.addArrangedSubview(prev)
         header.addArrangedSubview(self.titleField)
         header.addArrangedSubview(next)
         header.addArrangedSubview(NSView())
         header.addArrangedSubview(self.todayButton)
+        header.addArrangedSubview(self.holidaysButton)
         self.addArrangedSubview(header)
 
         // weekday symbols row (respects the locale's first weekday)
@@ -195,6 +209,14 @@ internal class CalendarPortal: NSStackView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        // A transient popover keeps its own window; release it here too in case
+        // the panel is rebuilt while it is open.
+        let popover = self.holidayPopover
+        popover?.delegate = nil
+        popover?.close()
+        self.holidayController = nil
+        self.holidayPopover = nil
+        (self.window as? PopupWindow)?.locked = false
     }
 
     public override func updateLayer() {
@@ -311,23 +333,37 @@ internal class CalendarPortal: NSStackView {
         }
         self.footerField.stringValue = footer
         self.renderNextDaysOff(now)
+
+        // The list is scoped to the current calendar year, independent of the
+        // month being viewed. Queried on every render so a just-loaded schedule
+        // or a day rollover reaches an open popover through the existing paths.
+        self.remainingHolidays = ChinaHolidayStore.shared.remainingDaysOff(onOrAfter: now)
+        if self.holidayPopover?.isShown == true {
+            self.holidayController?.update(periods: self.remainingHolidays, now: now)
+        }
+    }
+
+    // One countdown implementation for the footer and the list: a future run
+    // counts down the gap in days; a run that already started counts what is
+    // left of it (`days + gap`, where gap is negative or zero).
+    fileprivate static func countdownLabel(names: [String], start: Date, days: Int, now: Date) -> (text: String, tooltip: String) {
+        let calendar = Calendar.current
+        let name = names.first.map { localizedString(CalendarPortal.holidayNameKeys[$0] ?? $0) } ?? ""
+        let gap = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: start).day ?? 0
+        let text = gap > 0
+            ? localizedString("Holiday countdown", name, "\(gap)")
+            : localizedString("Holiday remaining", name, "\(days + gap)")
+
+        let fmt = DateFormatter()
+        fmt.setLocalizedDateFormatFromTemplate("MMMd")
+        return (text, localizedString("Holiday range", fmt.string(from: start), "\(days)"))
     }
 
     // countdown to the next statutory stretch of days off, relative to `now`
     private func nextDaysOffLabel(_ now: Date) -> (text: String, tooltip: String)? {
         guard let next = ChinaHolidayStore.shared.nextDaysOff(onOrAfter: now),
-              let first = next.names.first else { return nil }
-
-        let name = localizedString(CalendarPortal.holidayNameKeys[first] ?? first)
-        let gap = self.cal.dateComponents([.day], from: self.cal.startOfDay(for: now), to: next.start).day ?? 0
-        let text = gap > 0
-            ? localizedString("Holiday countdown", name, "\(gap)")
-            // today is one of the days off: report what is left of the run
-            : localizedString("Holiday remaining", name, "\(next.days + gap)")
-
-        let fmt = DateFormatter()
-        fmt.setLocalizedDateFormatFromTemplate("MMMd")
-        return (text, localizedString("Holiday range", fmt.string(from: next.start), "\(next.days)"))
+              !next.names.isEmpty else { return nil }
+        return CalendarPortal.countdownLabel(names: next.names, start: next.start, days: next.days, now: now)
     }
 
     private func renderNextDaysOff(_ now: Date) {
@@ -339,6 +375,45 @@ internal class CalendarPortal: NSStackView {
         self.nextField.stringValue = label.text
         self.nextField.toolTip = label.tooltip
         self.nextField.isHidden = false
+    }
+
+    // MARK: - remaining holidays popover
+
+    @objc private func toggleHolidayList() {
+        if self.holidayPopover?.isShown == true {
+            self.closeHolidays()
+            return
+        }
+        let controller = HolidayListViewController()
+        controller.update(periods: self.remainingHolidays, now: Date())
+        let popover = NSPopover()
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        self.holidayController = controller
+        self.holidayPopover = popover
+        (self.window as? PopupWindow)?.locked = true
+        popover.show(relativeTo: self.holidaysButton.bounds, of: self.holidaysButton, preferredEdge: .maxY)
+    }
+
+    // Called by the enclosing dashboard when it disappears; the parent popup
+    // must not stay locked after the list is gone.
+    internal func closeHolidays() {
+        guard let popover = self.holidayPopover else { return }
+        popover.close()
+        self.finishHolidayList()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        self.finishHolidayList()
+    }
+
+    private func finishHolidayList() {
+        self.holidayController = nil
+        self.holidayPopover?.delegate = nil
+        self.holidayPopover = nil
+        (self.window as? PopupWindow)?.locked = false
     }
 
     // tap on a day: highlight it and scroll the window so that week is visible
@@ -451,6 +526,128 @@ internal class CalendarPortal: NSStackView {
             guard let m = c.month, let d = c.day else { return nil }
             return (m, d, false)
         }
+    }
+}
+
+// MARK: - remaining holidays list
+
+private final class HolidayListViewController: NSViewController {
+    private let list = HolidayListView()
+
+    override func loadView() {
+        self.view = self.list
+    }
+
+    func update(periods: [ChinaHolidayPeriod]?, now: Date) {
+        self.list.update(periods: periods, now: now)
+        self.preferredContentSize = self.list.frame.size
+    }
+}
+
+// A fixed, non-scrolling stack: at most seven runs fit without changing the
+// dashboard's fitting height.
+private final class HolidayListView: NSStackView {
+    private let titleField = NSTextField(labelWithString: localizedString("Holiday list title"))
+    private let statusField = NSTextField(labelWithString: "")
+    private var rows: [HolidayListRow] = []
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 100))
+        self.orientation = .vertical
+        self.alignment = .width
+        self.distribution = .fill
+        self.spacing = 6
+        self.edgeInsets = NSEdgeInsets(top: 12, left: 13, bottom: 11, right: 13)
+
+        self.titleField.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        self.titleField.textColor = .labelColor
+        self.addArrangedSubview(self.titleField)
+
+        for _ in 0..<7 {
+            let row = HolidayListRow()
+            row.isHidden = true
+            self.rows.append(row)
+            self.addArrangedSubview(row)
+        }
+
+        self.statusField.font = NSFont.systemFont(ofSize: 10.5)
+        self.statusField.textColor = Design.secondaryTextColor
+        self.statusField.alignment = .center
+        self.addArrangedSubview(self.statusField)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not implemented")
+    }
+
+    func update(periods: [ChinaHolidayPeriod]?, now: Date) {
+        let items = Array((periods ?? []).prefix(7))
+        for (i, row) in self.rows.enumerated() {
+            guard i < items.count else {
+                row.isHidden = true
+                continue
+            }
+            let item = items[i]
+            let label = CalendarPortal.countdownLabel(names: item.names, start: item.start, days: item.days, now: now)
+            row.update(countdown: label.text, detail: label.tooltip)
+            row.isHidden = false
+        }
+
+        if periods == nil {
+            self.statusField.stringValue = localizedString("Holiday list loading")
+            self.statusField.isHidden = false
+        } else if items.isEmpty {
+            self.statusField.stringValue = localizedString("Holiday list empty")
+            self.statusField.isHidden = false
+        } else {
+            self.statusField.isHidden = true
+        }
+
+        // Size from the actual visible arranged subviews: title, 0...7 rows and
+        // an optional status line, with `spacing` between every adjacent pair.
+        let visibleRows = self.rows.filter { !$0.isHidden }.count
+        let statusVisible = !self.statusField.isHidden
+        let visibleCount = 1 + visibleRows + (statusVisible ? 1 : 0)
+        let contentHeight = CGFloat(18 + visibleRows * 30 + (statusVisible ? 16 : 0))
+        let spacingHeight = CGFloat(max(visibleCount - 1, 0)) * self.spacing
+        let height = self.edgeInsets.top + contentHeight + spacingHeight + self.edgeInsets.bottom
+        self.frame = NSRect(x: 0, y: 0, width: 320, height: height)
+    }
+}
+
+private final class HolidayListRow: NSStackView {
+    private let countdownField = NSTextField(labelWithString: "")
+    private let detailField = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        self.orientation = .vertical
+        self.alignment = .leading
+        self.spacing = 2
+        self.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
+        self.countdownField.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        self.countdownField.textColor = Design.holiday
+        self.countdownField.lineBreakMode = .byTruncatingTail
+        self.countdownField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        self.detailField.font = NSFont.systemFont(ofSize: 9.5)
+        self.detailField.textColor = Design.mutedTextColor
+        self.detailField.lineBreakMode = .byTruncatingTail
+        self.detailField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        self.addArrangedSubview(self.countdownField)
+        self.addArrangedSubview(self.detailField)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not implemented")
+    }
+
+    func update(countdown: String, detail: String) {
+        self.countdownField.stringValue = countdown
+        self.detailField.stringValue = detail
+        self.toolTip = "\(countdown) · \(detail)"
     }
 }
 

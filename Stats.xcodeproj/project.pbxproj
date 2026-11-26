@@ -31,8 +31,11 @@
 		5C21D820296C7B81005BA16D /* ChinaHolidays.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C21D821296C7B81005BA16D /* ChinaHolidays.swift */; };
 		5CA1B2012E4A000000000001 /* ProxyTrafficLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2022E4A000000000001 /* ProxyTrafficLedger.swift */; };
 		5CA1B2052E4B000000000001 /* ProxyRemoteTraffic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2062E4B000000000001 /* ProxyRemoteTraffic.swift */; };
+		5CA1B20B2E4C000000000001 /* ChinaHolidays.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B20C2E4C000000000001 /* ChinaHolidays.swift */; };
 		5CA1B2072E4A000000000001 /* ProxyRemoteTrafficCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2082E4A000000000001 /* ProxyRemoteTrafficCore.swift */; };
 		5CA1B2092E4A000000000001 /* StockPortal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B20A2E4A000000000001 /* StockPortal.swift */; };
+		5CA1B2242E4D000000000001 /* HomeAssistantPortal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2252E4D000000000001 /* HomeAssistantPortal.swift */; };
+		5CA1B2322E900000000000001 /* HomeAssistantLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2332E900000000000001 /* HomeAssistantLauncherTests.swift */; };
 		5C21D810296C7B81005BA16D /* PowerFlowPortal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C21D811296C7B81005BA16D /* PowerFlowPortal.swift */; };
 		5C21D812296C7B81005BA16D /* MetricTiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C21D813296C7B81005BA16D /* MetricTiles.swift */; };
 		5C2229A329CCB3C400F00E69 /* Clock.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5C22299D29CCB3C400F00E69 /* Clock.framework */; };
@@ -590,10 +593,13 @@
 		5C21D80A296C7B81005BA16D /* CombinedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CombinedView.swift; sourceTree = "<group>"; };
 		5C21D80D296C7B81005BA16D /* ProxyPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyPortal.swift; sourceTree = "<group>"; };
 		5C21D821296C7B81005BA16D /* ChinaHolidays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChinaHolidays.swift; sourceTree = "<group>"; };
+		5CA1B20C2E4C000000000001 /* ChinaHolidays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChinaHolidays.swift; sourceTree = "<group>"; };
 		5CA1B2022E4A000000000001 /* ProxyTrafficLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyTrafficLedger.swift; sourceTree = "<group>"; };
 		5CA1B2062E4B000000000001 /* ProxyRemoteTraffic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyRemoteTraffic.swift; sourceTree = "<group>"; };
 		5CA1B2082E4A000000000001 /* ProxyRemoteTrafficCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyRemoteTrafficCore.swift; sourceTree = "<group>"; };
 		5CA1B20A2E4A000000000001 /* StockPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StockPortal.swift; sourceTree = "<group>"; };
+		5CA1B2252E4D000000000001 /* HomeAssistantPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAssistantPortal.swift; sourceTree = "<group>"; };
+		5CA1B2332E900000000000001 /* HomeAssistantLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAssistantLauncherTests.swift; sourceTree = "<group>"; };
 		5C21D80F296C7B81005BA16D /* LauncherPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LauncherPortal.swift; sourceTree = "<group>"; };
 		5C21D811296C7B81005BA16D /* PowerFlowPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerFlowPortal.swift; sourceTree = "<group>"; };
 		5C21D813296C7B81005BA16D /* MetricTiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricTiles.swift; sourceTree = "<group>"; };
@@ -1293,6 +1299,7 @@
 				5CA1B2062E4B000000000001 /* ProxyRemoteTraffic.swift */,
 				5CA1B2082E4A000000000001 /* ProxyRemoteTrafficCore.swift */,
 				5CA1B20A2E4A000000000001 /* StockPortal.swift */,
+				5CA1B2252E4D000000000001 /* HomeAssistantPortal.swift */,
 				5C21D811296C7B81005BA16D /* PowerFlowPortal.swift */,
 				5C21D813296C7B81005BA16D /* MetricTiles.swift */,
 				5C21D80F296C7B81005BA16D /* LauncherPortal.swift */,
@@ -1391,6 +1398,8 @@
 				9AAC5E2E280ACC120043D892 /* Info.plist */,
 				9AAC5E40280ACC210043D892 /* RAM.swift */,
 				369463B2B7EA4AF0A895A9B6 /* Kit.swift */,
+				5CA1B20C2E4C000000000001 /* ChinaHolidays.swift */,
+				5CA1B2332E900000000000001 /* HomeAssistantLauncherTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -2358,6 +2367,7 @@
 				5CA1B2052E4B000000000001 /* ProxyRemoteTraffic.swift in Sources */,
 				5CA1B2072E4A000000000001 /* ProxyRemoteTrafficCore.swift in Sources */,
 				5CA1B2092E4A000000000001 /* StockPortal.swift in Sources */,
+				5CA1B2242E4D000000000001 /* HomeAssistantPortal.swift in Sources */,
 				5C21D810296C7B81005BA16D /* PowerFlowPortal.swift in Sources */,
 				5C21D812296C7B81005BA16D /* MetricTiles.swift in Sources */,
 				9A83526F2889A03100791BAC /* Setup.swift in Sources */,
@@ -2487,6 +2497,8 @@
 			files = (
 				9AAC5E41280ACC210043D892 /* RAM.swift in Sources */,
 				4A05F9BD83C04F70BFFF7F37 /* Kit.swift in Sources */,
+				5CA1B20B2E4C000000000001 /* ChinaHolidays.swift in Sources */,
+				5CA1B2322E900000000000001 /* HomeAssistantLauncherTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

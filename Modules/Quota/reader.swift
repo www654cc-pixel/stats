@@ -111,7 +111,7 @@ public struct ClaudeQuota: Codable {
 // displays 100 - percent for parity with the Kimi/Codex remaining-% rows.
 // The key lives in OpenCode's own auth store, ~/.local/share/opencode/auth.json
 // ({"opencode-go": {"type": "api", "key": "sk-…"}}) — same zero-config pattern
-// as Codex's ~/.codex/auth.json.
+// as Codex's ~/.codex/auth.json. Stats never copies it into its preferences.
 //
 // NOTE: Cloudflare blocks the *default* Python-urllib UA on this host with
 // error 1010; URLSession's own UA passes. Send an explicit custom UA anyway so
@@ -119,8 +119,8 @@ public struct ClaudeQuota: Codable {
 
 public struct OpenCodeQuota: Codable {
     // Public stored props so the type is constructible/inspectable from the
-    // Tests target (which imports the framework without @testable). The reader
-    // fills them from the API payload; UI/tests read the derived values.
+    // Tests target. The reader fills them from the API payload; UI/tests read
+    // the derived values.
     public var rollingUsedPercent: Double?     // 0-100, consumed share
     public var rollingResetAt: Date?
     public var weeklyUsedPercent: Double?
@@ -323,6 +323,10 @@ public class QuotaReader: Reader<QuotaData> {
     }
 
     public override func setup() {
+        // Remove the short-lived plaintext override without reading its value.
+        // OpenCode credentials belong only in OpenCode's own auth file.
+        Store.shared.remove("\(self.title)_openCodeApiKey")
+
         // Keep the reader's fallback aligned with the value shown in Settings.
         // Reader defaults to one second, which would otherwise poll both remote
         // quota APIs continuously until the user explicitly chose an interval.
@@ -696,11 +700,16 @@ public class QuotaReader: Reader<QuotaData> {
     // MARK: OpenCode Go (opencode.ai Zen) quota
 
     /// Reads the Go API key from OpenCode's own auth store. OpenCode owns the
-    /// file — like Codex's auth.json, we only read it, never write back.
+    /// file — like Codex's auth.json, we only read it, never write back or copy
+    /// the credential into Stats preferences.
     private func readOpenCodeKey() -> String? {
         let url = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent(".local/share/opencode/auth.json")
-        guard let data = try? Data(contentsOf: url),
+        return Self.openCodeKey(authFile: url)
+    }
+
+    static func openCodeKey(authFile: URL) -> String? {
+        guard let data = try? Data(contentsOf: authFile),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entry = dict["opencode-go"] as? [String: Any],
               let key = entry["key"] as? String, !key.isEmpty else {
