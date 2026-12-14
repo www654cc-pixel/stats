@@ -49,6 +49,7 @@ internal class CapacityReader: Reader<Disks> {
     internal var list: Disks = Disks()
     
     private var purgableSpace: [URL: (Date, Int64)] = [:]
+    private let daSession: DASession? = DASessionCreate(kCFAllocatorDefault)
     
     public override func read() {
         let keys: [URLResourceKey] = [.volumeNameKey]
@@ -57,7 +58,7 @@ internal class CapacityReader: Reader<Disks> {
             return
         }
         
-        guard let session = DASessionCreate(kCFAllocatorDefault) else {
+        guard let session = self.daSession else {
             error("cannot create main DASessionCreate()", log: self.log)
             return
         }
@@ -170,9 +171,10 @@ internal class ActivityReader: Reader<Disks> {
     private var list: Disks = Disks()
     private let readLock = NSLock()
     private var samples: [UInt64: (read: UInt64?, write: UInt64?, time: UInt64)] = [:]
+    private let daSession: DASession? = DASessionCreate(kCFAllocatorDefault)
     
     override func setup() {
-        self.setInterval(1)
+        self.setInterval(3)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(self.reset), name: NSWorkspace.didWakeNotification, object: nil)
     }
     
@@ -203,7 +205,7 @@ internal class ActivityReader: Reader<Disks> {
         let keys: [URLResourceKey] = [.volumeNameKey]
         let removableState = Store.shared.bool(key: "Disk_removable", defaultValue: false)
         guard let paths = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys),
-              let session = DASessionCreate(kCFAllocatorDefault) else {
+              let session = self.daSession else {
             self.samples.removeAll()
             
             let list = Disks()

@@ -33,7 +33,9 @@ opens a wide overview panel (`Popup` in `Stats/Views/CombinedView.swift`).
   total watts, live charger input with the negotiated PD tier, battery level bar
   with health text in the column, and a CPU/GPU/display/other breakdown —
   alongside a charge-status chip and a lid sleep-avoidance toggle that only
-  enables on external power. The top CPU process sits in the battery caption's
+  enables on external power (backed by the event-driven `StatsLidSleepGuard`
+  helper binary in `LidSleepGuard/main.m`, using IOKit/kqueue instead of a
+  polling shell script). The top CPU process sits in the battery caption's
   tooltip (via libproc `proc_pid_rusage`, not `top`).
 - **Proxy panel** (`Stats/Views/ProxyPortal.swift`): mihomo REST API at
   `127.0.0.1:9090`, node switching, latency, live speed. Auto-hides when unreachable.

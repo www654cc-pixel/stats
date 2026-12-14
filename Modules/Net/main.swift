@@ -226,6 +226,7 @@ public class Network: Module {
             self?.setUsageReset()
         }
         self.settingsView.connectivityHostCallback = { [weak self] isDisabled in
+            self?.connectivityReader?.closeConn()
             if isDisabled {
                 self?.popupView.resetConnectivityView()
                 self?.connectivityCallback(Network_Connectivity(status: false))
@@ -239,9 +240,26 @@ public class Network: Module {
         }
         
         self.setReaders([self.usageReader, self.processReader, self.connectivityReader])
+        self.updateConnectivityDemand()
+        self.notificationsView.connectionStateCallback = { [weak self] in
+            self?.updateConnectivityDemand()
+        }
+        NotificationCenter.default.addObserver(forName: .toggleWidget, object: nil, queue: .main) { [weak self] _ in
+            self?.updateConnectivityDemand()
+        }
         
         self.setIPUpdater()
         self.setUsageReset()
+    }
+
+    private func updateConnectivityDemand() {
+        let needsBackground = Store.shared.bool(key: "\(self.name)_notifications_connection_state", defaultValue: false) ||
+            self.menuBar.widgets.contains { w in
+                w.isActive && (w.type == .state || (w.type == .text && self.textValue.contains("$icmp")))
+            }
+        self.connectivityReader?.popup = !needsBackground
+        self.connectivityReader?.preview = !needsBackground
+        self.updateReaderVisibility()
     }
     
     public override func isAvailable() -> Bool {

@@ -310,7 +310,7 @@ open class Module {
         }
     }
     
-    private func updateReaderVisibility() {
+    public func updateReaderVisibility() {
         self.readers.forEach { reader in
             let visible = self.readerHasVisibleConsumer(reader)
             if visible {

@@ -249,6 +249,10 @@
 		A21A4D46CA0A017DDF567BF5 /* popup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FB4BCD7D18A563E14238DB /* popup.swift */; };
 		AA00000000000000000000A1 /* libIOReport.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 5C1E45552D11D66200525864 /* libIOReport.tbd */; };
 		F01D10FB3000360E33D91368 /* Quota.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A70F70FABED441591A2EADD7 /* Quota.framework */; };
+		5CA1B3012EA0000000000001 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B3022EA0000000000001 /* main.m */; };
+		5CA1B3032EA0000000000001 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9ADE7005265D039300D2FBA8 /* IOKit.framework */; };
+		5CA1B3042EA0000000000001 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5CA1B3052EA0000000000001 /* Foundation.framework */; };
+		5CA1B3062EA0000000000001 /* StatsLidSleepGuard in CopyFiles */ = {isa = PBXBuildFile; fileRef = 5CA1B3072EA0000000000001 /* StatsLidSleepGuard */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -462,6 +466,13 @@
 			remoteGlobalIDString = 9A2846F62666A9CC00EC1F6D;
 			remoteInfo = Kit;
 		};
+		5CA1B3082EA0000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9A1410ED229E721100D29793 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5CA1B3092EA0000000000001;
+			remoteInfo = LidSleepGuard;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -526,6 +537,17 @@
 			files = (
 				9A46BF8A266D7D00001A1117 /* smc in CopyFiles */,
 			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5CA1B30A2EA0000000000001 /* Copy LidSleepGuard */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				5CA1B3062EA0000000000001 /* StatsLidSleepGuard in CopyFiles */,
+			);
+			name = "Copy LidSleepGuard";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		9A6698E72326AB16001D00E1 /* Embed Frameworks */ = {
@@ -850,6 +872,9 @@
 		F71B272C01B5B93BAFA31256 /* settings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Modules/Quota/settings.swift; sourceTree = SOURCE_ROOT; };
 		F8A38F83253303A8006D4D81 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/Localizable.strings; sourceTree = "<group>"; };
 		FCBD9253255C7D9900E1621A /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		5CA1B3022EA0000000000001 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		5CA1B3052EA0000000000001 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		5CA1B3072EA0000000000001 /* StatsLidSleepGuard */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = StatsLidSleepGuard; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1000,6 +1025,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5CA1B30B2EA0000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5CA1B3042EA0000000000001 /* Foundation.framework in Frameworks */,
+				5CA1B3032EA0000000000001 /* IOKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9AE29AD2249A50350071B02D /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -1143,6 +1177,7 @@
 			children = (
 				9A1410F7229E721100D29793 /* Stats */,
 				9A343528243E26A0006B19F9 /* LaunchAtLogin */,
+				5CA1B30C2EA0000000000001 /* LidSleepGuard */,
 				9ADE6FD9265D032100D2FBA8 /* SMC */,
 				9A2846F82666A9CC00EC1F6D /* Kit */,
 				9AB14B75248CEEC600DC6731 /* Modules */,
@@ -1174,6 +1209,7 @@
 				5CE7E78A2C318512006BC92C /* WidgetsExtension.appex */,
 				5E0C63472FBDB7DE00D9BA3E /* Remote.framework */,
 				A70F70FABED441591A2EADD7 /* Quota.framework */,
+				5CA1B3072EA0000000000001 /* StatsLidSleepGuard */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1389,6 +1425,7 @@
 			children = (
 				5C1E45552D11D66200525864 /* libIOReport.tbd */,
 				9ADE7005265D039300D2FBA8 /* IOKit.framework */,
+				5CA1B3052EA0000000000001 /* Foundation.framework */,
 				9A97CE2A25371B2300742D8F /* IntelPowerGadget.framework */,
 				9A998CD922A199970087ADE7 /* ServiceManagement.framework */,
 				9A998CD722A199920087ADE7 /* Cocoa.framework */,
@@ -1471,6 +1508,14 @@
 				9ADE7038265D059000D2FBA8 /* smc.swift */,
 			);
 			path = SMC;
+			sourceTree = "<group>";
+		};
+		5CA1B30C2EA0000000000001 /* LidSleepGuard */ = {
+			isa = PBXGroup;
+			children = (
+				5CA1B3022EA0000000000001 /* main.m */,
+			);
+			path = LidSleepGuard;
 			sourceTree = "<group>";
 		};
 		9AE29AD6249A50350071B02D /* Sensors */ = {
@@ -1758,6 +1803,7 @@
 				5CFE493C29265130000F2856 /* Copy Files */,
 				5CD3A10329265130000F2856 /* Copy LaunchDaemons */,
 				5CE7E79D2C318513006BC92C /* Embed Foundation Extensions */,
+				5CA1B30A2EA0000000000001 /* Copy LidSleepGuard */,
 			);
 			buildRules = (
 			);
@@ -1775,6 +1821,7 @@
 				5CE7E79B2C318513006BC92C /* PBXTargetDependency */,
 				5E0C634E2FBDB7DE00D9BA3E /* PBXTargetDependency */,
 				738C5E26DB0FC68FA3FE139F /* PBXTargetDependency */,
+				5CA1B30D2EA0000000000001 /* PBXTargetDependency */,
 			);
 			name = Stats;
 			productName = Stats;
@@ -1943,6 +1990,22 @@
 			name = SMC;
 			productName = SMC;
 			productReference = 9ADE6FD8265D032100D2FBA8 /* smc */;
+			productType = "com.apple.product-type.tool";
+		};
+		5CA1B3092EA0000000000001 /* LidSleepGuard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5CA1B30E2EA0000000000001 /* Build configuration list for PBXNativeTarget "LidSleepGuard" */;
+			buildPhases = (
+				5CA1B30F2EA0000000000001 /* Sources */,
+				5CA1B30B2EA0000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LidSleepGuard;
+			productName = StatsLidSleepGuard;
+			productReference = 5CA1B3072EA0000000000001 /* StatsLidSleepGuard */;
 			productType = "com.apple.product-type.tool";
 		};
 		9AE29AD4249A50350071B02D /* Sensors */ = {
@@ -2118,6 +2181,7 @@
 				9A1410F4229E721100D29793 /* Stats */,
 				9A343526243E26A0006B19F9 /* LaunchAtLogin */,
 				9ADE6FD7265D032100D2FBA8 /* SMC */,
+				5CA1B3092EA0000000000001 /* LidSleepGuard */,
 				9A2846F62666A9CC00EC1F6D /* Kit */,
 				9A97CEC92537331B00742D8F /* CPU */,
 				9A90E18824EAD2BB00471E9A /* GPU */,
@@ -2584,6 +2648,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5CA1B30F2EA0000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5CA1B3012EA0000000000001 /* main.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9AE29AD1249A50350071B02D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -2769,6 +2841,11 @@
 			isa = PBXTargetDependency;
 			target = 9AF9EE0124648751005D2270 /* Disk */;
 			targetProxy = 9AF9EE0724648751005D2270 /* PBXContainerItemProxy */;
+		};
+		5CA1B30D2EA0000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5CA1B3092EA0000000000001 /* LidSleepGuard */;
+			targetProxy = 5CA1B3082EA0000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -4068,6 +4145,48 @@
 			};
 			name = Release;
 		};
+		5CA1B3102EA0000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = RP2S87B72W;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				PRODUCT_BUNDLE_IDENTIFIER = eu.exelban.Stats.LidSleepGuard;
+				PRODUCT_NAME = StatsLidSleepGuard;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5CA1B3112EA0000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = RP2S87B72W;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				PRODUCT_BUNDLE_IDENTIFIER = eu.exelban.Stats.LidSleepGuard;
+				PRODUCT_NAME = StatsLidSleepGuard;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 		9AE29ADF249A50350071B02D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -4360,6 +4479,15 @@
 			buildConfigurations = (
 				9ADE6FDD265D032100D2FBA8 /* Debug */,
 				9ADE6FDE265D032100D2FBA8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5CA1B30E2EA0000000000001 /* Build configuration list for PBXNativeTarget "LidSleepGuard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5CA1B3102EA0000000000001 /* Debug */,
+				5CA1B3112EA0000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

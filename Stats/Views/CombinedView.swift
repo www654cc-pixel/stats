@@ -198,10 +198,10 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         // was rebuilt. refreshPowerIcon() switches between gauge and watts.
         self.refreshPowerIcon()
         self.powerTimer?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             self?.refreshPowerIcon()
         }
-        timer.tolerance = 0.5
+        timer.tolerance = 1.5
         self.powerTimer = timer
     }
 

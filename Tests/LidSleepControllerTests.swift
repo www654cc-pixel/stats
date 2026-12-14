@@ -17,6 +17,7 @@ private final class OwnedBox {
 
 private final class FakeLidSleepBackend: LidSleepBackend {
     var externalPower = false
+    var internalBattery = true
     var lidClosed = false
     var externalDisplay = false
     var systemSleepDisabled: Bool? = false
@@ -45,6 +46,10 @@ private final class FakeLidSleepBackend: LidSleepBackend {
 
     func externalPowerIsConnected() -> Bool {
         self.externalPower
+    }
+
+    func hasInternalBattery() -> Bool {
+        self.internalBattery
     }
 
     func isLidClosed() -> Bool {
@@ -551,6 +556,40 @@ final class LidSleepControllerTests: XCTestCase {
         XCTAssertEqual(backend.systemSleepDisabled, false)
         XCTAssertFalse(owned.value)
         XCTAssertEqual(backend.sleepNowCount, 0)
+    }
+
+    func testDesktopMacWithoutInternalBatteryDoesNotAutoEnable() {
+        let backend = FakeLidSleepBackend()
+        backend.internalBattery = false
+        backend.externalPower = true
+        let controller = self.makeController(backend: backend)
+
+        controller.syncWithPowerState()
+
+        XCTAssertFalse(controller.isEnabled)
+        XCTAssertEqual(backend.enableCalls, 0)
+        XCTAssertEqual(backend.systemSleepDisabled, false)
+    }
+
+    func testNotifyChangeSkipsDuplicateStateEmissions() {
+        let backend = FakeLidSleepBackend()
+        backend.externalPower = true
+        let controller = self.makeController(backend: backend)
+        var notifications = 0
+        controller.onChange = { notifications += 1 }
+
+        controller.syncWithPowerState()
+        XCTAssertEqual(notifications, 1)
+
+        // Identical AC state stays suppressed by notifyChange(onPower:force: false).
+        controller.syncWithPowerState()
+        controller.syncWithPowerState()
+        XCTAssertEqual(notifications, 1)
+
+        // Power loss changes state and notifies once more.
+        backend.externalPower = false
+        controller.syncWithPowerState()
+        XCTAssertEqual(notifications, 2)
     }
 
     // MARK: - Real single-writer daemon subprocess integration tests

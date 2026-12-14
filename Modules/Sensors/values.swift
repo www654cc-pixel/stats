@@ -259,7 +259,14 @@ public struct Sensor: Sensor_p, Codable {
     }
     public var localValue: Double {
         if self.type == .temperature {
-            return Double(self.formattedMiniValue.digits) ?? self.value
+            switch UnitTemperature.current {
+            case .fahrenheit:
+                return (self.value * 9.0 / 5.0 + 32.0).rounded()
+            case .kelvin:
+                return (self.value + 273.15).rounded()
+            default:
+                return self.value.rounded()
+            }
         }
         return self.value
     }

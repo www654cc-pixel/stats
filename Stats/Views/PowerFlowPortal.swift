@@ -73,6 +73,7 @@ internal enum LidSleepError: Error, Equatable {
 
 internal protocol LidSleepBackend: AnyObject {
     func externalPowerIsConnected() -> Bool
+    func hasInternalBattery() -> Bool
     func isLidClosed() -> Bool
     func hasExternalDisplay() -> Bool
     /// Tri-state kernel read: true (SleepDisabled=1), false (SleepDisabled=0), nil (unreadable).
@@ -99,13 +100,14 @@ internal protocol LidSleepBackend: AnyObject {
 }
 
 internal struct LidSleepWatchdogConfig {
+    var guardBinaryPath: String? = nil
     var sudoPath: String = "/usr/bin/sudo"
     var pmsetPath: String = "/usr/bin/pmset"
     var ioregPath: String = "/usr/sbin/ioreg"
     var lockDirPath: String? = nil
     var launchViaLaunchctl: Bool = true
     var checkIntervalCentiseconds: Int = 200
-    var leaseSeconds: Double = 15
+    var leaseSeconds: Double = 120
     var retryIntervalSeconds: Double = 1
     var maxRetryIntervalSeconds: Double = 10
     var commandTimeoutSeconds: Double = 3
@@ -253,6 +255,10 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
         }
     }
 
+    func hasInternalBattery() -> Bool {
+        SystemLidSleepBackend.hasInternalBattery()
+    }
+
     func externalPowerIsConnected() -> Bool {
         guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
             return false
@@ -392,19 +398,41 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
         return env
     }
 
-    private static func shellSingleQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    private static func xmlEscape(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    /// Launches the single-writer daemon in an independent launchd job via `launchctl submit`
+    private func resolveGuardExecutableURL() -> URL? {
+        if let custom = self.config.guardBinaryPath {
+            let url = URL(fileURLWithPath: custom)
+            return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+        }
+        if let url = Bundle.main.url(forAuxiliaryExecutable: "StatsLidSleepGuard"),
+           FileManager.default.isExecutableFile(atPath: url.path) {
+            return url
+        }
+        if let url = Bundle(for: SystemLidSleepBackend.self).url(forAuxiliaryExecutable: "StatsLidSleepGuard"),
+           FileManager.default.isExecutableFile(atPath: url.path) {
+            return url
+        }
+        return nil
+    }
+
+    /// Launches the native single-writer daemon in an independent launchd job via `launchctl bootstrap`
     /// so macOS RunningBoard / launchd does NOT cascade-SIGKILL it if Stats crashes or is `kill -9`'d.
     private func startWriterDaemonViaLaunchctlLocked() -> Result<Void, LidSleepError> {
+        guard let guardURL = self.resolveGuardExecutableURL() else {
+            Kit.error("Missing StatsLidSleepGuard auxiliary executable")
+            return .failure(.watchdogFailed)
+        }
         Self.pruneExitedGuardJobs()
 
         let ipcDir = URL(fileURLWithPath: "/tmp/stats-lid-sleep-ipc.\(UUID().uuidString)")
         let cmdFifo = ipcDir.appendingPathComponent("cmd.fifo").path
         let rspFifo = ipcDir.appendingPathComponent("rsp.fifo").path
-        let scriptPath = ipcDir.appendingPathComponent("daemon.zsh").path
         let plistPath = ipcDir.appendingPathComponent("job.plist").path
         let jobLabel = "eu.exelban.Stats.lidSleepGuard.\(getpid()).\(UUID().uuidString.prefix(8))"
         let domainTarget = "gui/\(getuid())"
@@ -445,32 +473,29 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
             "STATS_CMD_FIFO",
             "STATS_RSP_FIFO"
         ]
-        var scriptLines: [String] = ["#!/bin/zsh -f"]
+        var envEntries: [String] = []
         for key in exportedKeys {
             if let val = envMap[key] {
-                scriptLines.append("export \(key)=\(Self.shellSingleQuote(val))")
+                envEntries.append("    <key>\(Self.xmlEscape(key))</key>\n    <string>\(Self.xmlEscape(val))</string>")
             }
         }
-        scriptLines.append(Self.watchdogScript)
-        let fullScript = scriptLines.joined(separator: "\n") + "\n"
 
         do {
-            try fullScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptPath)
-
             let plist = """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0">
             <dict>
               <key>Label</key>
-              <string>\(jobLabel)</string>
+              <string>\(Self.xmlEscape(jobLabel))</string>
               <key>ProgramArguments</key>
               <array>
-                <string>/bin/zsh</string>
-                <string>-f</string>
-                <string>\(scriptPath)</string>
+                <string>\(Self.xmlEscape(guardURL.path))</string>
               </array>
+              <key>EnvironmentVariables</key>
+              <dict>
+            \(envEntries.joined(separator: "\n"))
+              </dict>
               <key>RunAtLoad</key>
               <true/>
               <key>KeepAlive</key>
@@ -484,7 +509,7 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: plistPath)
         } catch {
             try? FileManager.default.removeItem(at: ipcDir)
-            Kit.error("Failed to write lid-sleep daemon script/plist: \(error)")
+            Kit.error("Failed to write lid-sleep daemon plist: \(error)")
             return .failure(.watchdogFailed)
         }
 
@@ -593,11 +618,15 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
     }
 
     private func startWriterDaemonDirectLocked() -> Result<Void, LidSleepError> {
+        guard let guardURL = self.resolveGuardExecutableURL() else {
+            Kit.error("Missing StatsLidSleepGuard auxiliary executable")
+            return .failure(.watchdogFailed)
+        }
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = ["-f", "-c", Self.watchdogScript]
+        process.executableURL = guardURL
+        process.arguments = []
         process.environment = self.buildDaemonEnvironment()
         process.standardInput = stdinPipe.fileHandleForReading
         process.standardOutput = stdoutPipe.fileHandleForWriting
@@ -891,661 +920,6 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
         self.daemonJobLabel = nil
     }
 
-    internal static let watchdogScript = #"""
-set -u
-zmodload zsh/zselect
-zmodload zsh/datetime
-
-SUDO_BIN="${STATS_SUDO_BIN:-/usr/bin/sudo}"
-PMSET_BIN="${STATS_PMSET_BIN:-/usr/bin/pmset}"
-IOREG_BIN="${STATS_IOREG_BIN:-/usr/sbin/ioreg}"
-LOCK_DIR="${STATS_WATCHDOG_LOCK_DIR:-/tmp/stats-lid-sleep-writer.$(/usr/bin/id -u).lock}"
-IPC_DIR="${STATS_IPC_DIR:-}"
-CMD_FIFO="${STATS_CMD_FIFO:-}"
-RSP_FIFO="${STATS_RSP_FIFO:-}"
-PARENT_PID="${STATS_PARENT_PID:-}"
-CHECK_INTERVAL_CS="${STATS_WATCHDOG_CHECK_CS:-200}"
-typeset -F LEASE_SECONDS="${STATS_WATCHDOG_LEASE_SECONDS:-15}"
-typeset -F RETRY_INTERVAL="${STATS_WATCHDOG_RETRY_INTERVAL:-1}"
-typeset -F MAX_RETRY_INTERVAL="${STATS_WATCHDOG_MAX_RETRY_INTERVAL:-10}"
-typeset -F CMD_TIMEOUT="${STATS_WATCHDOG_CMD_TIMEOUT:-3}"
-typeset -F PROBE_TIMEOUT="${STATS_WATCHDOG_PROBE_TIMEOUT:-2}"
-typeset -F SLEEP_TIMEOUT="${STATS_WATCHDOG_SLEEP_TIMEOUT:-5}"
-typeset -F LOCK_WAIT="${STATS_WATCHDOG_LOCK_WAIT:-1.5}"
-
-trap '' HUP PIPE
-
-# Open response channel (fd 4) first so parent open(rsp.fifo, O_RDONLY) pairs immediately.
-if [[ -n "$RSP_FIFO" ]]; then
-  exec 4>"$RSP_FIFO"
-else
-  exec 4>&1
-fi
-
-TMPD="$(/usr/bin/mktemp -d /tmp/stats-lid-sleep-daemon.XXXXXX)"
-lock_acquired=0
-
-cleanup() {
-  if (( lock_acquired == 1 )); then
-    local holder=""
-    holder="$(/bin/cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-    if [[ "$holder" == "$$" ]]; then
-      /bin/rm -rf "$LOCK_DIR" 2>/dev/null || true
-    fi
-  fi
-  /bin/rm -rf "$TMPD" 2>/dev/null || true
-  if [[ -n "$IPC_DIR" ]]; then
-    /bin/rm -rf "$IPC_DIR" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
-
-proc_start_token() {
-  local p="$1"
-  /bin/ps -o lstart= -p "$p" 2>/dev/null | /usr/bin/tr -s ' ' | /usr/bin/sed 's/^ *//; s/ *$//' || true
-}
-
-is_lock_holder_alive() {
-  local old_pid="$1"
-  [[ -n "$old_pid" ]] || return 1
-  /bin/kill -0 "$old_pid" 2>/dev/null || return 1
-  local saved_token=""
-  saved_token="$(/bin/cat "$LOCK_DIR/token" 2>/dev/null || true)"
-  if [[ -n "$saved_token" ]]; then
-    local cur_token=""
-    cur_token="$(proc_start_token "$old_pid")"
-    [[ -n "$cur_token" && "$cur_token" == "$saved_token" ]] || return 1
-  fi
-  return 0
-}
-
-acquire_lock() {
-  typeset -F wait_limit=$(( EPOCHREALTIME + LOCK_WAIT ))
-  while true; do
-    if /bin/mkdir "$LOCK_DIR" 2>/dev/null; then
-      print -r -- "$$" > "$LOCK_DIR/pid"
-      print -r -- "$(proc_start_token "$$")" > "$LOCK_DIR/token"
-      lock_acquired=1
-      return 0
-    fi
-    local old_pid=""
-    old_pid="$(/bin/cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-    if [[ -n "$old_pid" ]] && ! is_lock_holder_alive "$old_pid"; then
-      /bin/rm -rf "$LOCK_DIR" 2>/dev/null || true
-      continue
-    fi
-    if (( EPOCHREALTIME >= wait_limit )); then
-      if [[ -z "$old_pid" ]]; then
-        /bin/rm -rf "$LOCK_DIR" 2>/dev/null || true
-        if /bin/mkdir "$LOCK_DIR" 2>/dev/null; then
-          print -r -- "$$" > "$LOCK_DIR/pid"
-          print -r -- "$(proc_start_token "$$")" > "$LOCK_DIR/token"
-          lock_acquired=1
-          return 0
-        fi
-      fi
-      return 1
-    fi
-    zselect -t 5 || true
-  done
-}
-
-if ! acquire_lock; then
-  print -u 4 -r -- "ERR LOCK_BUSY" || true
-  exit 1
-fi
-
-PARENT_TOKEN=""
-if [[ -n "$PARENT_PID" ]]; then
-  PARENT_TOKEN="$(proc_start_token "$PARENT_PID")"
-fi
-
-is_parent_alive() {
-  [[ -n "$PARENT_PID" ]] || return 0
-  /bin/kill -0 "$PARENT_PID" 2>/dev/null || return 1
-  if [[ -n "$PARENT_TOKEN" ]]; then
-    local cur=""
-    cur="$(proc_start_token "$PARENT_PID")"
-    [[ -n "$cur" && "$cur" == "$PARENT_TOKEN" ]] || return 1
-  fi
-  return 0
-}
-
-print -u 4 -r -- "LOCK_OK" || true
-
-if [[ -n "$CMD_FIFO" ]]; then
-  exec 3<"$CMD_FIFO"
-else
-  exec 3<&0
-fi
-
-armed=0
-inflight_write=0
-abort_active_write=0
-active_child_pid=""
-restore_needed=0
-parent_eof=0
-pending_sleep=0
-sleep_triggered=0
-ext_display=0
-non_ac_streak=0
-typeset -F deadline=0
-typeset -F backoff=$RETRY_INTERVAL
-last_restore_err="RESTORE_VERIFY"
-last_sleep_err_rc=0
-
-# Terminates and reaps an entire process group (-pgid) so no orphan descendant
-# (e.g. a pmset child under a non-exec fork/wait launcher) can survive and commit
-# a late write after restore, STOP, or lock release.
-terminate_process_group() {
-  local pgid="$1"
-  /bin/kill -TERM -"$pgid" 2>/dev/null || true
-  /bin/kill -TERM "$pgid" 2>/dev/null || true
-  zselect -t 15 || true
-  if /bin/kill -0 -"$pgid" 2>/dev/null || /bin/kill -0 "$pgid" 2>/dev/null; then
-    /bin/kill -KILL -"$pgid" 2>/dev/null || true
-    /bin/kill -KILL "$pgid" 2>/dev/null || true
-  fi
-  wait "$pgid" 2>/dev/null || true
-  typeset -F reap_limit=$(( EPOCHREALTIME + 3.0 ))
-  while /bin/kill -0 -"$pgid" 2>/dev/null; do
-    /bin/kill -KILL -"$pgid" 2>/dev/null || true
-    if (( EPOCHREALTIME >= reap_limit )); then
-      break
-    fi
-    zselect -t 5 || true
-  done
-}
-
-# Bounded subprocess execution in a dedicated process group (setpgrp(0, 0) + exec):
-# guarantees termination (TERM -> KILL) and full process-group reaping before
-# returning so no stale child or descendant write can commit out of order later.
-# When abort_active_write=1 (set only on SIGTERM/INT during inflight ENABLE write),
-# immediately terminates and reaps the full in-flight process group and returns 130.
-run_bounded() {
-  local timeout_sec="$1"
-  local out_file="$2"
-  shift 2
-  : > "$out_file"
-  /usr/bin/perl -e 'setpgrp(0, 0) or die $!; exec @ARGV or die $!' -- "$@" >"$out_file" 2>&1 &
-  local pid=$!
-  active_child_pid="$pid"
-  typeset -F limit=$(( EPOCHREALTIME + timeout_sec ))
-  while /bin/kill -0 "$pid" 2>/dev/null || /bin/kill -0 -"$pid" 2>/dev/null; do
-    if (( abort_active_write == 1 )); then
-      terminate_process_group "$pid"
-      active_child_pid=""
-      abort_active_write=0
-      return 130
-    fi
-    if (( EPOCHREALTIME >= limit )); then
-      terminate_process_group "$pid"
-      active_child_pid=""
-      return 124
-    fi
-    zselect -t 5 || true
-  done
-  wait "$pid"
-  local rc=$?
-  if /bin/kill -0 -"$pid" 2>/dev/null; then
-    terminate_process_group "$pid"
-  fi
-  active_child_pid=""
-  abort_active_write=0
-  return $rc
-}
-
-# Tri-state power probe: prints "ac", "battery", or "unknown".
-probe_power_state() {
-  local out_file="$TMPD/batt.out"
-  if ! run_bounded "$PROBE_TIMEOUT" "$out_file" "$PMSET_BIN" -g batt; then
-    print -r -- "unknown"
-    return
-  fi
-  local first_line=""
-  first_line="$(/usr/bin/head -n 1 "$out_file" 2>/dev/null || true)"
-  if [[ "$first_line" == *"AC Power"* ]]; then
-    print -r -- "ac"
-  elif [[ "$first_line" == *"Battery Power"* ]]; then
-    print -r -- "battery"
-  else
-    print -r -- "unknown"
-  fi
-}
-
-# Tri-state kernel SleepDisabled probe: prints "yes", "no", or "unknown".
-probe_sleep_disabled_state() {
-  local out_file="$TMPD/ioreg_sd.out"
-  if run_bounded "$PROBE_TIMEOUT" "$out_file" "$IOREG_BIN" -r -k SleepDisabled -d 1; then
-    local text="$(/bin/cat "$out_file" 2>/dev/null || true)"
-    if [[ "$text" == *'"SleepDisabled" = No'* ]]; then
-      print -r -- "no"
-      return
-    fi
-    if [[ "$text" == *'"SleepDisabled" = Yes'* ]]; then
-      print -r -- "yes"
-      return
-    fi
-  fi
-  local pm_file="$TMPD/pmset_g.out"
-  if run_bounded "$PROBE_TIMEOUT" "$pm_file" "$PMSET_BIN" -g; then
-    local val="$(/usr/bin/awk '/SleepDisabled/{print $2; exit}' "$pm_file" 2>/dev/null || true)"
-    if [[ "$val" == "0" ]]; then
-      print -r -- "no"
-      return
-    fi
-    if [[ "$val" == "1" ]]; then
-      print -r -- "yes"
-      return
-    fi
-  fi
-  print -r -- "unknown"
-}
-
-is_lid_closed() {
-  local out_file="$TMPD/ioreg_lid.out"
-  if ! run_bounded "$PROBE_TIMEOUT" "$out_file" "$IOREG_BIN" -r -k AppleClamshellState -d 1; then
-    return 1
-  fi
-  local text="$(/bin/cat "$out_file" 2>/dev/null || true)"
-  [[ "$text" == *'"AppleClamshellState" = Yes'* ]]
-}
-
-classify_pmset_error() {
-  local rc="$1"
-  local err_file="$2"
-  local lower="$(/usr/bin/tr '[:upper:]' '[:lower:]' < "$err_file" 2>/dev/null || true)"
-  if [[ "$lower" == *"password"* || "$lower" == *"not allowed"* || "$lower" == *"sudoers"* || "$lower" == *"terminal is required"* ]]; then
-    print -r -- "AUTH"
-  else
-    print -r -- "CMD $rc"
-  fi
-}
-
-attempt_single_restore() {
-  inflight_write=0
-  abort_active_write=0
-  local out_file="$TMPD/pmset_off.out"
-  run_bounded "$CMD_TIMEOUT" "$out_file" "$SUDO_BIN" -n "$PMSET_BIN" -a disablesleep 0
-  local rc=$?
-  local sd="$(probe_sleep_disabled_state)"
-  if [[ "$sd" == "no" ]]; then
-    armed=0
-    restore_needed=0
-    backoff=$RETRY_INTERVAL
-    last_restore_err=""
-    if (( pending_sleep == 1 && sleep_triggered == 0 )); then
-      local pwr="$(probe_power_state)"
-      # Only force immediate sleep when explicitly confirmed on Battery Power + lid closed + no external display.
-      if [[ "$pwr" == "battery" ]] && is_lid_closed && (( ext_display == 0 )); then
-        sleep_triggered=1
-        pending_sleep=0
-        last_sleep_err_rc=0
-        local sleep_out="$TMPD/sleepnow.out"
-        run_bounded "$SLEEP_TIMEOUT" "$sleep_out" "$PMSET_BIN" sleepnow
-        local sleep_rc=$?
-        if (( sleep_rc != 0 )); then
-          last_sleep_err_rc=$sleep_rc
-        fi
-      else
-        pending_sleep=0
-      fi
-    else
-      pending_sleep=0
-    fi
-    return 0
-  fi
-
-  armed=1
-  restore_needed=1
-  if (( rc != 0 )); then
-    local cls="$(classify_pmset_error "$rc" "$out_file")"
-    if [[ "$cls" == "AUTH" ]]; then
-      last_restore_err="RESTORE_AUTH"
-    else
-      last_restore_err="RESTORE_$cls"
-    fi
-  else
-    last_restore_err="RESTORE_VERIFY"
-  fi
-  return 1
-}
-
-handle_signal() {
-  if (( armed == 0 && restore_needed == 0 && inflight_write == 0 )); then
-    exit 0
-  fi
-  parent_eof=1
-  restore_needed=1
-  pending_sleep=1
-  if (( inflight_write == 1 )); then
-    abort_active_write=1
-    if [[ -n "$active_child_pid" ]]; then
-      /bin/kill -TERM -"$active_child_pid" 2>/dev/null || true
-      /bin/kill -TERM "$active_child_pid" 2>/dev/null || true
-    fi
-  fi
-}
-trap 'handle_signal' TERM INT
-
-send_reply() {
-  local seq="$1"
-  shift
-  if (( parent_eof == 1 )); then
-    return 0
-  fi
-  if [[ -n "$seq" ]]; then
-    print -u 4 -r -- "RSP $seq $*" 2>/dev/null || true
-  else
-    print -u 4 -r -- "$*" 2>/dev/null || true
-  fi
-}
-
-handle_line() {
-  local raw="$1"
-  local seq=""
-  local line="$raw"
-  if [[ "$raw" == REQ\ * ]]; then
-    local without_req="${raw#REQ }"
-    seq="${without_req%% *}"
-    line="${without_req#* }"
-  fi
-
-  case "$line" in
-    STOP)
-      if (( armed == 0 && restore_needed == 0 && inflight_write == 0 )); then
-        trap - TERM INT
-        send_reply "$seq" "OK STOPPED"
-        exit 0
-      fi
-      if attempt_single_restore; then
-        trap - TERM INT
-        send_reply "$seq" "OK STOPPED"
-        exit 0
-      fi
-      send_reply "$seq" "ERR BUSY_ARMED"
-      ;;
-
-    ENABLE\ *)
-      local req_ext="${line#ENABLE }"
-      if (( restore_needed == 1 )); then
-        send_reply "$seq" "ERR RESTORE_PENDING"
-        return
-      fi
-      local pwr="$(probe_power_state)"
-      if [[ "$pwr" != "ac" ]]; then
-        send_reply "$seq" "ERR NOT_AC"
-        return
-      fi
-
-      # Mark inflight BEFORE spawning write-1 so any SIGTERM during write or verification
-      # kills/reaps the child and rolls back under the same writer lock instead of exiting early.
-      inflight_write=1
-      abort_active_write=0
-      local out_file="$TMPD/pmset_on.out"
-      run_bounded "$CMD_TIMEOUT" "$out_file" "$SUDO_BIN" -n "$PMSET_BIN" -a disablesleep 1
-      local rc=$?
-
-      if (( restore_needed == 1 )); then
-        # Interrupted by SIGTERM/INT during write-1: child has already been reaped; restore now.
-        inflight_write=0
-        pending_sleep=1
-        attempt_single_restore || true
-        send_reply "$seq" "ERR CMD 130"
-        return
-      fi
-
-      if (( rc != 0 )); then
-        inflight_write=0
-        local sd_after_err="$(probe_sleep_disabled_state)"
-        if [[ "$sd_after_err" == "no" ]]; then
-          armed=0
-          local cls="$(classify_pmset_error "$rc" "$out_file")"
-          send_reply "$seq" "ERR $cls"
-          return
-        fi
-        pending_sleep=0
-        if attempt_single_restore; then
-          local cls="$(classify_pmset_error "$rc" "$out_file")"
-          send_reply "$seq" "ERR $cls"
-        else
-          send_reply "$seq" "ERR DIRTY_ENABLE"
-        fi
-        return
-      fi
-
-      local sd="$(probe_sleep_disabled_state)"
-      local pwr_after="$(probe_power_state)"
-      if (( restore_needed == 1 )); then
-        inflight_write=0
-        pending_sleep=1
-        attempt_single_restore || true
-        send_reply "$seq" "ERR CMD 130"
-        return
-      fi
-
-      if [[ "$sd" != "yes" || "$pwr_after" != "ac" ]]; then
-        inflight_write=0
-        pending_sleep=0
-        if [[ "$pwr_after" == "battery" ]]; then
-          pending_sleep=1
-        fi
-        attempt_single_restore || true
-        if [[ "$pwr_after" != "ac" ]]; then
-          send_reply "$seq" "ERR NOT_AC"
-        else
-          send_reply "$seq" "ERR VERIFY"
-        fi
-        return
-      fi
-
-      armed=1
-      inflight_write=0
-      restore_needed=0
-      pending_sleep=0
-      sleep_triggered=0
-      last_sleep_err_rc=0
-      ext_display="$req_ext"
-      non_ac_streak=0
-      backoff=$RETRY_INTERVAL
-      deadline=$(( EPOCHREALTIME + LEASE_SECONDS ))
-      send_reply "$seq" "OK ENABLED"
-      ;;
-
-    ADOPT\ *)
-      local req_ext="${line#ADOPT }"
-      if (( restore_needed == 1 )); then
-        send_reply "$seq" "ERR RESTORE_PENDING"
-        return
-      fi
-      local pwr="$(probe_power_state)"
-      if [[ "$pwr" != "ac" ]]; then
-        send_reply "$seq" "ERR NOT_AC"
-        return
-      fi
-      local sd="$(probe_sleep_disabled_state)"
-      if [[ "$sd" != "yes" ]]; then
-        send_reply "$seq" "ERR VERIFY"
-        return
-      fi
-      armed=1
-      inflight_write=0
-      restore_needed=0
-      pending_sleep=0
-      sleep_triggered=0
-      last_sleep_err_rc=0
-      ext_display="$req_ext"
-      non_ac_streak=0
-      backoff=$RETRY_INTERVAL
-      deadline=$(( EPOCHREALTIME + LEASE_SECONDS ))
-      send_reply "$seq" "OK ADOPTED"
-      ;;
-
-    BEAT\ *)
-      local req_ext="${line#BEAT }"
-      ext_display="$req_ext"
-      if (( restore_needed == 1 )); then
-        send_reply "$seq" "ERR RESTORE_PENDING"
-        return
-      fi
-      if (( armed == 0 )); then
-        send_reply "$seq" "ERR NOT_ARMED"
-        return
-      fi
-      local pwr="$(probe_power_state)"
-      if [[ "$pwr" == "battery" ]]; then
-        pending_sleep=1
-        if attempt_single_restore; then
-          if (( last_sleep_err_rc != 0 )); then
-            send_reply "$seq" "ERR SLEEPNOW $last_sleep_err_rc"
-          else
-            send_reply "$seq" "ERR NOT_AC"
-          fi
-        else
-          send_reply "$seq" "ERR $last_restore_err"
-        fi
-        return
-      elif [[ "$pwr" != "ac" ]]; then
-        non_ac_streak=$(( non_ac_streak + 1 ))
-        if (( non_ac_streak >= 2 )); then
-          pending_sleep=0
-          if attempt_single_restore; then
-            send_reply "$seq" "ERR NOT_AC"
-          else
-            send_reply "$seq" "ERR $last_restore_err"
-          fi
-          return
-        fi
-        send_reply "$seq" "ERR VERIFY"
-        return
-      fi
-      non_ac_streak=0
-      local sd="$(probe_sleep_disabled_state)"
-      if [[ "$sd" == "yes" ]]; then
-        deadline=$(( EPOCHREALTIME + LEASE_SECONDS ))
-        send_reply "$seq" "OK BEAT"
-      elif [[ "$sd" == "no" ]]; then
-        armed=0
-        send_reply "$seq" "ERR KERNEL_RESET"
-      else
-        send_reply "$seq" "ERR VERIFY"
-      fi
-      ;;
-
-    DISABLE\ *)
-      local rest="${line#DISABLE }"
-      local req_sleep="${rest%% *}"
-      local req_ext="${rest#* }"
-      ext_display="$req_ext"
-      if [[ "$req_sleep" == "1" ]]; then
-        pending_sleep=1
-      fi
-      if attempt_single_restore; then
-        if (( last_sleep_err_rc != 0 )); then
-          send_reply "$seq" "ERR SLEEPNOW $last_sleep_err_rc"
-        else
-          send_reply "$seq" "OK DISABLED"
-        fi
-      else
-        send_reply "$seq" "ERR $last_restore_err"
-      fi
-      ;;
-  esac
-}
-
-print -u 4 -r -- "READY $$" || true
-
-while true; do
-  if (( restore_needed == 1 )); then
-    typeset -i wait_cs=$(( backoff * 100 ))
-    (( wait_cs < 5 )) && wait_cs=5
-
-    if (( parent_eof == 0 )); then
-      if zselect -t "$wait_cs" -r 3; then
-        if IFS= read -r -u 3 line; then
-          handle_line "$line"
-          continue
-        else
-          parent_eof=1
-        fi
-      fi
-    else
-      zselect -t "$wait_cs" || true
-    fi
-
-    if attempt_single_restore; then
-      if (( parent_eof == 1 )) || ! is_parent_alive; then
-        trap - TERM INT
-        exit 0
-      fi
-    else
-      typeset -F next_backoff=$(( backoff * 2 ))
-      if (( next_backoff > MAX_RETRY_INTERVAL )); then
-        backoff=$MAX_RETRY_INTERVAL
-      else
-        backoff=$next_backoff
-      fi
-    fi
-    continue
-  fi
-
-  if (( parent_eof == 1 )) || ! is_parent_alive; then
-    parent_eof=1
-    if (( armed == 1 || inflight_write == 1 )); then
-      restore_needed=1
-      pending_sleep=1
-      continue
-    fi
-    trap - TERM INT
-    exit 0
-  fi
-
-  if zselect -t "$CHECK_INTERVAL_CS" -r 3; then
-    if IFS= read -r -u 3 line; then
-      handle_line "$line"
-    else
-      parent_eof=1
-      if (( armed == 1 || inflight_write == 1 )); then
-        restore_needed=1
-        pending_sleep=1
-        if attempt_single_restore; then
-          trap - TERM INT
-          exit 0
-        fi
-      else
-        trap - TERM INT
-        exit 0
-      fi
-    fi
-  fi
-
-  if (( armed == 1 && restore_needed == 0 )); then
-    if (( EPOCHREALTIME >= deadline )); then
-      restore_needed=1
-      pending_sleep=1
-      attempt_single_restore || true
-      continue
-    fi
-
-    pwr="$(probe_power_state)"
-    if [[ "$pwr" == "battery" ]]; then
-      restore_needed=1
-      pending_sleep=1
-      attempt_single_restore || true
-    elif [[ "$pwr" == "ac" ]]; then
-      non_ac_streak=0
-    else
-      non_ac_streak=$(( non_ac_streak + 1 ))
-      if (( non_ac_streak >= 2 )); then
-        # Unknown power state: restore disablesleep=0 fail-safe, but NEVER force sleepnow.
-        restore_needed=1
-        pending_sleep=0
-        attempt_single_restore || true
-      fi
-    fi
-  fi
-done
-"""#
 }
 
 /// Manages true lid-closed sleep prevention on external power.
@@ -1598,6 +972,7 @@ internal final class LidSleepController {
     private var _isEnabled = false
     private var _isPendingRestore = false
     private var _lastError: LidSleepError?
+    private var lastNotifiedState: (enabled: Bool, pendingRestore: Bool, error: LidSleepError?, onPower: Bool)?
 
     var isEnabled: Bool {
         self.stateLock.lock()
@@ -1630,7 +1005,7 @@ internal final class LidSleepController {
         writeOwned: @escaping (Bool) -> Void = { value in
             Store.shared.set(key: LidSleepController.ownershipStoreKey, value: value)
         },
-        heartbeatInterval: TimeInterval = 4,
+        heartbeatInterval: TimeInterval = 30,
         retryInterval: TimeInterval = 2,
         undockGraceInterval: TimeInterval = 2,
         undockGraceMaxChecks: Int = 6,
@@ -1676,7 +1051,23 @@ internal final class LidSleepController {
         self.writeOwned(owned)
     }
 
-    private func notifyChange() {
+    private func notifyChange(onPower: Bool? = nil, force: Bool = true) {
+        if !force, let onPower {
+            let current = (enabled: self.isEnabled, pendingRestore: self.isPendingRestore, error: self.lastError, onPower: onPower)
+            if let prev = self.lastNotifiedState,
+               prev.enabled == current.enabled,
+               prev.pendingRestore == current.pendingRestore,
+               prev.error == current.error,
+               prev.onPower == current.onPower {
+                return
+            }
+            self.lastNotifiedState = current
+        } else if let onPower {
+            self.lastNotifiedState = (enabled: self.isEnabled, pendingRestore: self.isPendingRestore, error: self.lastError, onPower: onPower)
+        } else {
+            self.lastNotifiedState = nil
+        }
+
         guard let handler = self.onChange else { return }
         if self.synchronousExecution || Thread.isMainThread {
             handler()
@@ -1821,7 +1212,7 @@ internal final class LidSleepController {
                 self.setEnabledState(false)
                 self.endActivityIfHeld()
             }
-            self.notifyChange()
+            self.notifyChange(onPower: false, force: false)
             return
         }
 
@@ -1831,7 +1222,7 @@ internal final class LidSleepController {
         // Priority 1: complete any pending restore before doing anything else.
         if self.isPendingRestore {
             self.deactivateLocked(triggerSleepIfLidClosed: false)
-            self.notifyChange()
+            self.notifyChange(onPower: true, force: false)
             return
         }
 
@@ -1848,10 +1239,10 @@ internal final class LidSleepController {
                 self.setOwned(false)
                 self.setEnabledState(false)
                 self.stopRetryTimerLocked()
-                if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched {
+                if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched && self.backend.hasInternalBattery() {
                     _ = self.activateLocked()
                 }
-                self.notifyChange()
+                self.notifyChange(onPower: true, force: false)
                 return
 
             case .some(true):
@@ -1866,10 +1257,10 @@ internal final class LidSleepController {
                             self.setLastErrorState(.watchdogFailed)
                         }
                     }
-                    self.notifyChange()
+                    self.notifyChange(onPower: true, force: false)
                     return
                 } else {
-                    if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched {
+                    if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched && self.backend.hasInternalBattery() {
                         if self.renewOrAdoptActiveSessionLocked() {
                             self.ensureAssertion()
                             self.beginActivityIfNeeded()
@@ -1884,7 +1275,7 @@ internal final class LidSleepController {
                     } else {
                         self.deactivateLocked(triggerSleepIfLidClosed: false)
                     }
-                    self.notifyChange()
+                    self.notifyChange(onPower: true, force: false)
                     return
                 }
 
@@ -1898,7 +1289,7 @@ internal final class LidSleepController {
                         self.setLastErrorState(.verificationFailed)
                     }
                 }
-                self.notifyChange()
+                self.notifyChange(onPower: true, force: false)
                 return
             }
         }
@@ -1911,10 +1302,10 @@ internal final class LidSleepController {
         }
         self.setEnabledState(false)
 
-        if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched {
+        if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched && self.backend.hasInternalBattery() {
             _ = self.activateLocked()
         }
-        self.notifyChange()
+        self.notifyChange(onPower: true, force: false)
     }
 
     func applyPreferenceChange() {
@@ -1971,6 +1362,10 @@ internal final class LidSleepController {
             self.deactivateLocked(triggerSleepIfLidClosed: false)
             self.notifyChange()
         }
+    }
+
+    func hasInternalBattery() -> Bool {
+        self.backend.hasInternalBattery()
     }
 
     func externalPowerIsConnected() -> Bool {
@@ -2228,7 +1623,7 @@ internal final class LidSleepController {
         timer.schedule(
             deadline: .now() + .milliseconds(intervalMs),
             repeating: .milliseconds(intervalMs),
-            leeway: .milliseconds(min(200, intervalMs / 4))
+            leeway: .milliseconds(min(5000, max(200, intervalMs / 4)))
         )
         timer.setEventHandler { [weak self] in
             self?.syncWithPowerStateLocked()
@@ -2305,9 +1700,10 @@ internal final class LidSleepController {
 
     private func beginActivityIfNeeded() {
         guard self.activityToken == nil else { return }
-        // Prevent App Nap & timer coalescing from delaying the 4s heartbeat past the 15s daemon lease.
+        // Exempt the 30s heartbeat from App Nap throttling while preserving
+        // timer coalescing (no .latencyCritical) and avoiding duplicate powerd assertions.
         self.activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .latencyCritical],
+            options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "Maintain lid-sleep guard daemon heartbeat while on external power"
         )
     }
@@ -2457,7 +1853,8 @@ internal class PowerFlowPortal: NSStackView {
             guard let self else { return }
             self.updateLidSleepUI(externalPowerAvailable: self.lidSleepController.externalPowerIsConnected())
         }
-        if Store.shared.bool(key: "CombinedModules", defaultValue: false) {
+        if Store.shared.bool(key: "CombinedModules", defaultValue: false),
+           !CombinedDebugOptions.shouldSkipSMCUpdate(arguments: CommandLine.arguments) {
             self.lidSleepController.startMonitoring()
         }
 

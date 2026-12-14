@@ -68,9 +68,9 @@ internal final class ProxyTrafficLedger {
     private var store = DiskStore()
     private var dirty = false
     private var lastSaveAt: Date = .distantPast
-    private let saveInterval: TimeInterval = 30
+    private let saveInterval: TimeInterval = 120
     private let dayRetention: TimeInterval = 62 * 24 * 3600
-    private let connRetention: TimeInterval = 6 * 3600
+    private let connRetention: TimeInterval = 300
 
     private var timer: Timer?
     // Five seconds keeps the persistent accounting window bounded while

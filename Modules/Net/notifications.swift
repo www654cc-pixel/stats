@@ -19,6 +19,8 @@ class Notifications: NotificationsWrapper {
     private let publicID: String = "publicIP"
     private let wifiID: String = "wifi"
     
+    internal var connectionStateCallback: (() -> Void)? = nil
+    
     private var connectionState: Bool = false
     private var connectionThreshold: Int = 2
     private var interfaceState: Bool = false
@@ -206,6 +208,7 @@ class Notifications: NotificationsWrapper {
     @objc private func toggleConnectionState(_ sender: NSControl) {
         self.connectionState = controlState(sender)
         Store.shared.set(key: "\(self.module)_notifications_connection_state", value: self.connectionState)
+        self.connectionStateCallback?()
     }
     @objc private func changeWidgetConnectionThreshold(_ newValue: Int) {
         self.connectionThreshold = newValue

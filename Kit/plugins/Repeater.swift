@@ -37,10 +37,11 @@ internal class Repeater {
     }
     
     private func setupTimer(_ interval: Int) {
+        let leewayMs = max(200, min(1000, interval * 100))
         self.timer.schedule(
             deadline: DispatchTime.now() + Double(interval),
             repeating: .seconds(interval),
-            leeway: .milliseconds(200)
+            leeway: .milliseconds(leewayMs)
         )
         self.timer.setEventHandler { [weak self] in
             self?.callback()
