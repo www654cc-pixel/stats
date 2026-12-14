@@ -314,13 +314,9 @@ public class QuotaReader: Reader<QuotaData> {
     private let flightQueue = DispatchQueue(label: "eu.exelban.quotaInFlight")
     private var _inFlight: Bool = false
 
-    /// Access token obtained by refreshing during this app session. Codex CLI owns
-    /// ~/.codex/auth.json, so we never write back — we just reuse it in memory.
-    private var _cachedCodexAccess: String?
-    private var cachedCodexAccess: String? {
-        get { self.flightQueue.sync { self._cachedCodexAccess } }
-        set { self.flightQueue.sync { self._cachedCodexAccess = newValue } }
-    }
+    /// Set when a read is requested while another one is still in flight
+    /// (e.g. the API key was edited mid-request); one more round runs after it.
+    private var _pendingRead: Bool = false
 
     public override func setup() {
         // Remove the short-lived plaintext override without reading its value.
@@ -353,15 +349,27 @@ public class QuotaReader: Reader<QuotaData> {
 
     public override func read() {
         let start: Bool = self.flightQueue.sync {
-            if self._inFlight { return false }
+            if self._inFlight {
+                self._pendingRead = true
+                return false
+            }
             self._inFlight = true
             return true
         }
         guard start else {
-            debug("Quota read already in flight, skipping", log: self.log)
+            debug("Quota read already in flight, queued one more round", log: self.log)
             return
         }
 
+        // Settings call read() on the main thread; the DeepSeek key lookup can
+        // shell out to sqlite3 (up to a 2 s lock wait), so never start the
+        // round on the caller's thread.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.performRead()
+        }
+    }
+
+    private func performRead() {
         let group = DispatchGroup()
         var kimi: KimiQuota?
         var kimiErr: String?
@@ -396,7 +404,13 @@ public class QuotaReader: Reader<QuotaData> {
 
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
-            self.flightQueue.sync { self._inFlight = false }
+            let again: Bool = self.flightQueue.sync {
+                self._inFlight = false
+                let pending = self._pendingRead
+                self._pendingRead = false
+                return pending
+            }
+            defer { if again { self.read() } }
 
             let previous = self.value
             var data = QuotaData()
@@ -422,7 +436,7 @@ public class QuotaReader: Reader<QuotaData> {
             if let codex, !codex.windows.isEmpty {
                 data.codex = codex
                 data.codexUpdatedAt = data.updatedAt
-            } else if let old = previous?.codex, !old.windows.isEmpty {
+            } else if codex?.error != nil, let old = previous?.codex, !old.windows.isEmpty {
                 var merged = old
                 merged.error = codex?.error
                 data.codex = merged
@@ -435,7 +449,7 @@ public class QuotaReader: Reader<QuotaData> {
             if let openCode, openCode.hasAnyWindow {
                 data.openCode = openCode
                 data.openCodeUpdatedAt = data.updatedAt
-            } else if let old = previous?.openCode, old.hasAnyWindow {
+            } else if openCode?.error != nil, let old = previous?.openCode, old.hasAnyWindow {
                 var merged = old
                 merged.error = openCode?.error
                 data.openCode = merged
@@ -458,7 +472,7 @@ public class QuotaReader: Reader<QuotaData> {
             if let deepSeek, deepSeek.hasBalance {
                 data.deepSeek = deepSeek
                 data.deepSeekUpdatedAt = data.updatedAt
-            } else if let old = previous?.deepSeek, old.hasBalance {
+            } else if deepSeek?.error != nil, let old = previous?.deepSeek, old.hasBalance {
                 var merged = old
                 merged.error = deepSeek?.error
                 data.deepSeek = merged
@@ -513,6 +527,10 @@ public class QuotaReader: Reader<QuotaData> {
             }
             if http.statusCode == 401 || http.statusCode == 403 {
                 completion(nil, "Kimi API Key 无效 (HTTP \(http.statusCode))")
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                completion(nil, "Kimi HTTP \(http.statusCode)")
                 return
             }
             guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -588,27 +606,25 @@ public class QuotaReader: Reader<QuotaData> {
         }
         result.accountId = token.account
 
-        // Prefer a token we refreshed earlier in this app session: the refreshed
-        // access token is never written back to ~/.codex/auth.json, so without
-        // this cache every single poll would pay for a refresh round-trip.
-        let access = self.cachedCodexAccess ?? token.access
+        let access = token.access
 
         self.performCodexRequest(access: access, account: token.account) { [weak self] http, data, err in
             guard let self else { completion(result); return }
 
-            // Refresh once on 401, then retry.
+            // Never redeem Codex CLI's refresh token here. OpenAI rotates
+            // refresh tokens on use, so refreshing from Stats (and throwing the
+            // rotated token away) invalidated the one in ~/.codex/auth.json and
+            // logged Codex CLI out ("refresh token was already used"). The CLI
+            // refreshes auth.json itself; retry once if it holds a newer token.
             if let http, (http.statusCode == 401 || http.statusCode == 403) {
-                self.refreshCodexToken { newAccess in
-                    guard let newAccess else {
-                        result.error = "Codex token 已过期，请重新登录 Codex"
-                        completion(result)
-                        return
-                    }
-                    self.cachedCodexAccess = newAccess
-                    self.performCodexRequest(access: newAccess, account: token.account) { http2, data2, err2 in
+                if let fresh = self.readCodexToken(), fresh.access != access {
+                    self.performCodexRequest(access: fresh.access, account: fresh.account) { http2, data2, err2 in
                         self.parseCodex(data: data2, http: http2, error: err2, into: &result)
                         completion(result)
                     }
+                } else {
+                    result.error = "Codex token 已过期，运行一次 codex 即可刷新"
+                    completion(result)
                 }
                 return
             }
@@ -918,39 +934,6 @@ public class QuotaReader: Reader<QuotaData> {
         }
         let account = tokens["account_id"] as? String ?? ""
         return (access, account)
-    }
-
-    private func refreshCodexToken(completion: @escaping (String?) -> Void) {
-        let url = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".codex/auth.json")
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tokens = dict["tokens"] as? [String: Any],
-              let refresh = tokens["refresh_token"] as? String else {
-            completion(nil); return
-        }
-
-        guard let tokenURL = URL(string: "https://auth.openai.com/oauth/token") else {
-            completion(nil); return
-        }
-        var req = URLRequest(url: tokenURL)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        let body = [
-            "grant_type=refresh_token",
-            "refresh_token=\(refresh)",
-            "client_id=app_EMoamEEZ73f0CkXaXp7hrann",
-            "redirect_uri=https://auth.openai.com/deviceauth/callback"
-        ].joined(separator: "&")
-        req.httpBody = body.data(using: .utf8)
-
-        self.session.dataTask(with: req) { data, _, _ in
-            guard let data,
-                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let access = dict["access_token"] as? String else {
-                completion(nil); return
-            }
-            completion(access)
-        }.resume()
     }
 
     // MARK: Claude — official Anthropic usage endpoint

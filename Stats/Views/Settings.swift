@@ -31,6 +31,7 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
     
     private var toggleButton: NSControl? = nil
     private var activeModuleName: String? = nil
+    private var visibleModuleName: String? = nil
     private var settingsPreviewButton: NSView? = nil
     
     init() {
@@ -104,10 +105,33 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
     }
     
     func windowWillClose(_ notification: Notification) {
+        self.updateReaderVisibility(visible: false)
         let onClose = self.onClose
         DispatchQueue.main.async {
             onClose?()
         }
+    }
+
+    override func setIsVisible(_ flag: Bool) {
+        super.setIsVisible(flag)
+        self.updateReaderVisibility(visible: flag && !self.isMiniaturized)
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        self.updateReaderVisibility(visible: false)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        self.updateReaderVisibility()
+    }
+
+    private func updateReaderVisibility(visible: Bool? = nil) {
+        let name = (visible ?? (self.isVisible && !self.isMiniaturized)) ? self.activeModuleName : nil
+        guard name != self.visibleModuleName else { return }
+        self.visibleModuleName = name
+        var info: [String: Any] = ["state": name != nil]
+        if let name { info["module"] = name }
+        NotificationCenter.default.post(name: .openWindow, object: self, userInfo: info)
     }
     
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -170,16 +194,15 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
     internal func open(module: String? = nil) {
         if !self.isVisible {
             self.setIsVisible(true)
-            self.makeKeyAndOrderFront(nil)
         }
-        if !self.isKeyWindow {
-            self.orderFrontRegardless()
-        }
+        NSApp.activate(ignoringOtherApps: true)
+        self.makeKeyAndOrderFront(nil)
         
         if var name = module {
             if name == "Combined modules" { name = "Dashboard" }
             self.sidebarView.openMenu(name)
         }
+        self.updateReaderVisibility()
     }
     
     @objc private func menuCallback(_ notification: Notification) {
@@ -193,24 +216,24 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
                 toggleNSControlState(self.toggleButton, state: detectedModule.enabled ? .on : .off)
                 self.toggleButton?.isHidden = false
                 self.settingsPreviewButton?.isHidden = !detectedModule.config.hasPreview
-                NotificationCenter.default.post(name: .openWindow, object: nil, userInfo: ["module": detectedModule.config.name, "state": true])
             } else if title == "Dashboard" {
+                self.activeModuleName = nil
                 view = self.dashboard
                 self.toggleButton?.isHidden = true
                 self.settingsPreviewButton?.isHidden = true
-                NotificationCenter.default.post(name: .openWindow, object: nil, userInfo: ["state": false])
             } else if title == "Settings" {
+                self.activeModuleName = nil
                 self.settings.viewWillAppear()
                 view = self.settings
                 self.toggleButton?.isHidden = true
                 self.settingsPreviewButton?.isHidden = true
-                NotificationCenter.default.post(name: .openWindow, object: nil, userInfo: ["state": false])
             }
             
             self.title = localizedString(title)
             
             self.mainView.setView(view)
             self.sidebarView.openMenu(title)
+            self.updateReaderVisibility()
         }
     }
     
@@ -415,11 +438,14 @@ private class SidebarView: NSStackView {
     
     private func supportView() -> NSViewController {
         let vc: NSViewController = NSViewController(nibName: nil, bundle: nil)
-        let view: NSStackView = NSStackView(frame: NSRect(x: 0, y: 0, width: 180, height: 54))
+        let view: NSStackView = NSStackView(frame: NSRect(x: 0, y: 0, width: 220, height: 54))
         view.spacing = 10
         view.edgeInsets = NSEdgeInsets(top: 0, left: 15, bottom: 0, right: 0)
         view.orientation = .horizontal
         
+        let systemStats = SupportButtonView(name: "System Stats", image: "Stats", action: {
+            NSWorkspace.shared.open(URL(string: "https://www.system-stats.com")!)
+        })
         let github = SupportButtonView(name: "GitHub Sponsors", image: "github", action: {
             NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/exelban")!)
         })
@@ -433,6 +459,7 @@ private class SidebarView: NSStackView {
             NSWorkspace.shared.open(URL(string: "https://patreon.com/exelban")!)
         })
         
+        view.addArrangedSubview(systemStats)
         view.addArrangedSubview(github)
         view.addArrangedSubview(paypal)
         view.addArrangedSubview(koFi)
@@ -447,7 +474,7 @@ private class SidebarView: NSStackView {
     }
     
     @objc private func reportBug() {
-        NSWorkspace.shared.open(URL(string: "https://github.com/exelban/stats/issues/new?template=bug_report.md")!)
+        NSWorkspace.shared.open(URL(string: "https://github.com/exelban/stats/issues/new?template=bug_report.yml")!)
     }
     
     @objc private func donate(_ sender: NSButton) {

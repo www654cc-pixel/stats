@@ -300,11 +300,13 @@ internal class MetricTilesGrid: NSStackView {
             if let ane = p.lastANEUtilization {
                 right = "ANE \(Int((ane * 100).rounded()))%"
             }
+            // no renderer reading (e.g. some GPUs): omit it instead of "Render 0%"
+            let left = p.lastRenderUtilization.map { "\(localizedString("Render")) \(Int(($0 * 100).rounded()))%" } ?? ""
             tile.set(
                 value: "\(Int(usage.rounded()))%",
                 valueColor: .labelColor,
                 fraction: usage / 100, barColor: color,
-                left: "Render \(Int(((p.lastRenderUtilization ?? 0) * 100).rounded()))%",
+                left: left,
                 right: right
             )
         }

@@ -233,7 +233,9 @@ public class Portal: PortalWrapper, CombinedQuotaPortal {
             self.codexField?.stringValue = "\(Int(rem.rounded()))%"
             self.snapCodexWeekRem = rem
             self.snapCodexWeekResetAt = w.resetAt
-            self.snapCodexErr = nil
+            // a kept (stale) reading still carries the failed poll's error so
+            // the dashboard dims it and explains its age, like Kimi
+            self.snapCodexErr = c.error
         } else if let c = value.codex, let e = c.error, !e.isEmpty {
             self.codexBar?.value = 0
             self.codexBar?.color = .systemRed
@@ -282,7 +284,7 @@ public class Portal: PortalWrapper, CombinedQuotaPortal {
                     self.snapOpenCodeMonthResetAt = pair.1
                 }
             }
-            self.snapOpenCodeErr = nil
+            self.snapOpenCodeErr = o.error
         } else if let o = value.openCode, let e = o.error, !e.isEmpty {
             for idx in 0..<3 {
                 self.openCodeBars[idx]?.value = 0

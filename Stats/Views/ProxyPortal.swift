@@ -553,7 +553,7 @@ internal class ProxyPortal: NSStackView {
 
     private func switchNode(_ name: String) {
         guard self.switchable, !self.groupName.isEmpty,
-              let g = self.groupName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let g = Self.pathSegment(self.groupName),
               let url = URL(string: self.base + "/proxies/\(g)") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
@@ -682,7 +682,10 @@ internal class ProxyPortal: NSStackView {
                 let name = names[i]
                 self.testDelay(name) { group.leave() }
             }
-            group.notify(queue: .global(qos: .utility)) {
+            // Continue on main: testDelay() reads self.session, which stop()
+            // replaces on the main thread; and stop scheduling once closed.
+            group.notify(queue: .main) {
+                guard self.active else { return }
                 index = end
                 if index < names.count { nextBatch() }
             }
@@ -691,7 +694,7 @@ internal class ProxyPortal: NSStackView {
     }
 
     private func testDelay(_ name: String, _ completion: (() -> Void)? = nil) {
-        guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+        guard let encoded = Self.pathSegment(name),
               let url = URL(string: self.base + "/proxies/\(encoded)/delay?url=http://www.gstatic.com/generate_204&timeout=5000") else {
             completion?()
             return
@@ -719,6 +722,14 @@ internal class ProxyPortal: NSStackView {
     }
 
     // MARK: - helpers
+
+    /// Percent-encodes one URL path segment. `.urlPathAllowed` keeps "/", "?"
+    /// etc., so a node or group name containing them hit the wrong endpoint.
+    static func pathSegment(_ value: String) -> String? {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#%;")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed)
+    }
 
     private func menuTitle(name: String, delay: Int?) -> String {
         guard let delay = delay else { return name }

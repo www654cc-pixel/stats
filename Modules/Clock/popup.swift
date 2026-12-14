@@ -58,7 +58,9 @@ internal class Popup: PopupWrapper {
         
         let structureChanged = sorted.count != views.count || sorted.map({ $0.id }) != views.map({ $0.clock.id })
         
-        if sorted.count < views.count && !views.isEmpty {
+        // any change in the visible set or its order: rebuild, otherwise a
+        // replaced or reordered clock left a stale row behind / wrong order
+        if structureChanged && !views.isEmpty {
             views.forEach{ $0.removeFromSuperview() }
             views = []
         }
@@ -650,7 +652,7 @@ internal class ClockView: NSStackView {
 
         self.tzField.font = NSFont.systemFont(ofSize: nameSize, weight: .medium)
         self.tzField.textColor = .tertiaryLabelColor
-        self.tzField.alignment = .right
+        self.tzField.alignment = .trailing
         self.tzField.lineBreakMode = .byTruncatingTail
         self.tzField.cell?.truncatesLastVisibleLine = true
         self.tzField.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -672,7 +674,7 @@ internal class ClockView: NSStackView {
         
         self.dateField.font = NSFont.systemFont(ofSize: nameSize, weight: .regular)
         self.dateField.textColor = .tertiaryLabelColor
-        self.dateField.alignment = .right
+        self.dateField.alignment = .trailing
         self.dateField.lineBreakMode = .byTruncatingTail
         self.dateField.cell?.truncatesLastVisibleLine = true
         self.dateField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

@@ -38,7 +38,7 @@ internal struct PowerFlowModel {
     var system: Double {
         if let v = self.systemTotal, v > 0.1 { return v }
         // PSTR unavailable: reconstruct from what the battery/adapter deliver
-        let adapter = max(self.dcIn ?? 0, 0)
+        let adapter = max(self.adapterInput ?? 0, 0)
         return max(adapter - self.charge, 0) + self.discharge
     }
     var others: Double {
@@ -240,6 +240,17 @@ internal final class SystemLidSleepBackend: LidSleepBackend {
             }
         }
         return false
+    }
+
+    static func hasInternalBattery() -> Bool {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
+            return false
+        }
+        return sources.contains { source in
+            let description = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any]
+            return description?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
+        }
     }
 
     func externalPowerIsConnected() -> Bool {
@@ -2809,12 +2820,16 @@ internal class PowerFlowPortal: NSStackView {
     private func readBattery(into model: inout PowerFlowModel) {
         let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
         let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as [CFTypeRef]
+        // Desktop Macs report no internal battery (and a UPS is not one), so
+        // decide "on external power" from the providing source, not from the
+        // battery description loop.
+        model.externalConnected = Self.isOnExternalPower(snapshot)
         for ps in sources {
             guard let desc = IOPSGetPowerSourceDescription(snapshot, ps).takeUnretainedValue() as? [String: Any] else { continue }
+            if let type = desc[kIOPSTypeKey] as? String, type != kIOPSInternalBatteryType { continue }
             model.hasBattery = true
             model.level = Double(desc[kIOPSCurrentCapacityKey] as? Int ?? 0) / 100
             model.isCharging = desc[kIOPSIsChargingKey] as? Bool ?? false
-            model.externalConnected = (desc[kIOPSPowerSourceStateKey] as? String ?? "") != "Battery Power"
             model.isCharged = desc[kIOPSIsChargedKey] as? Bool ?? false
             model.optimizedCharging = desc["Optimized Battery Charging Engaged"] as? Int == 1
             model.timeToEmpty = desc[kIOPSTimeToEmptyKey] as? Int ?? 0
@@ -2871,6 +2886,16 @@ internal class PowerFlowPortal: NSStackView {
                 model.health = Int((Double(maxCap * 100) / Double(design)).rounded())
             }
         }
+    }
+
+    /// True on AC (including desktop Macs without a battery); false on the
+    /// internal battery or a UPS running on its battery.
+    static func isOnExternalPower(_ snapshot: CFTypeRef? = nil) -> Bool {
+        let info = snapshot ?? IOPSCopyPowerSourcesInfo().takeRetainedValue()
+        guard let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? else {
+            return true
+        }
+        return type == kIOPMACPowerKey
     }
 
     private func updateChips(_ model: PowerFlowModel) {
@@ -2947,12 +2972,20 @@ internal class PowerFlowPortal: NSStackView {
     static private func readTopProcesses(count: Int) -> [TopProcess] {
         let pidCount = proc_listallpids(nil, 0)
         guard pidCount > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(pidCount))
-        let actualCount = proc_listallpids(&pids, pidCount)
+        // proc_listallpids() takes the buffer size in BYTES (passing the pid
+        // count sampled only a quarter of the processes); leave headroom for
+        // processes spawned between the two calls.
+        var pids = [pid_t](repeating: 0, count: Int(pidCount) + 64)
+        let actualCount = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
         guard actualCount > 0 else { return [] }
 
-        let all = Array(pids.prefix(Int(actualCount)))
+        let all = Array(pids.prefix(min(Int(actualCount), pids.count)))
         let intervalNs: Double = 200_000_000 // 200 ms
+        // ri_user_time / ri_system_time are mach absolute-time ticks, which on
+        // Apple Silicon are 125/3 ns each, not nanoseconds.
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        let tickNs: Double = timebase.denom == 0 ? 1 : Double(timebase.numer) / Double(timebase.denom)
 
         func cpuTime(_ pid: pid_t) -> UInt64? {
             var usage = rusage_info_current()
@@ -2972,7 +3005,7 @@ internal class PowerFlowPortal: NSStackView {
         var deltas: [(pid: pid_t, pct: Double)] = []
         for pid in all {
             guard let a = t1[pid], let b = cpuTime(pid) else { continue }
-            let delta = b > a ? Double(b - a) : 0
+            let delta = b > a ? Double(b - a) * tickNs : 0
             deltas.append((pid, delta / intervalNs * 100))
         }
         deltas.sort { $0.pct > $1.pct }

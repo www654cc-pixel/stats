@@ -84,23 +84,21 @@ public class Portal: NSStackView, Portal_p, CombinedSensorsPortal {
             self.list = [:]
         }
         
-        var width: CGFloat = self.frame.width - self.edgeInsets.left - self.edgeInsets.right
-        if list.count >= 4 {
-            width -= self.container.scrollWidth ?? Constants.Popup.margins
-        }
+        let width: CGFloat = self.frame.width - self.edgeInsets.left - self.edgeInsets.right
         list.forEach { s in
             let v = ValueSensorView(s, width: width, callback: {})
             v.update(self.formattedValue(s))
             self.container.stackView.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: self.container.stackView.widthAnchor).isActive = true
             self.list[s.key] = v
         }
     }
     
     public func usageCallback(_ values: [Sensor_p]) {
         let power = values.first(where: { $0.type == .power && $0.key == "PSTR" }) ?? values.first(where: { $0.type == .power })
-        self.lastPower = power?.formattedPopupValue
-        self.lastPowerValue = power.map { $0.localValue / 100 }
-        self.lastPowerUnit = power?.miniUnit
+        let lastPower = power?.formattedPopupValue
+        let lastPowerValue = power.map { $0.localValue / 100 }
+        let lastPowerUnit = power?.miniUnit
 
         var flow = PowerFlowReading()
         for s in values where s.type == .power {
@@ -117,20 +115,23 @@ public class Portal: NSStackView, Portal_p, CombinedSensorsPortal {
             default: break
             }
         }
-        self.lastPowerFlow = flow
-
-        self.lastFanSpeed = values.filter({ $0.type == .fan && !$0.isComputed }).map({ $0.value }).max()
+        let lastFanSpeed = values.filter({ $0.type == .fan && !$0.isComputed }).map({ $0.value }).max()
 
         let temps = values.filter({ $0.type == .temperature && ($0.group == .CPU || $0.group == .GPU) })
-        if let hottest = temps.max(by: { $0.value < $1.value }) {
-            self.lastMaxTemp = hottest.formattedPopupValue
-            self.lastMaxTempValue = hottest.value
-        } else {
-            self.lastMaxTemp = nil
-            self.lastMaxTempValue = nil
-        }
+        let hottest = temps.max(by: { $0.value < $1.value })
+        let lastMaxTemp = hottest?.formattedPopupValue
+        let lastMaxTempValue = hottest?.value
 
         DispatchQueue.main.async(execute: {
+            // The reader calls back on its own queue while the dashboard reads
+            // these snapshots on the main thread: publish them there, together.
+            self.lastPower = lastPower
+            self.lastPowerValue = lastPowerValue
+            self.lastPowerUnit = lastPowerUnit
+            self.lastPowerFlow = flow
+            self.lastFanSpeed = lastFanSpeed
+            self.lastMaxTemp = lastMaxTemp
+            self.lastMaxTempValue = lastMaxTempValue
             if self.window?.isVisible ?? false {
                 values.forEach { (s: Sensor_p) in
                     if let v = self.list[s.key] as? ValueSensorView {

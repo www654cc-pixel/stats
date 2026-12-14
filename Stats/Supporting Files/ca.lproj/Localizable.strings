@@ -50,7 +50,6 @@
 "Characters" = "Lletres";
 "Short" = "Curt";
 "Long" = "Llarg";
-"Statistics" = "Estadístiques";
 "Max" = "Màx";
 "Min" = "Mín";
 "Reset" = "Reinicialitza";
@@ -68,7 +67,7 @@
 "Square" = "Quadrat";
 "Cube" = "Cub";
 "Logarithmic" = "Logarítmic";
-"Fixed scale" = "Escala fixe";
+"Fixed scale" = "Escala fixa";
 "Cores" = "Nuclis";
 "Core" = "Nucli"; // gemma4:31b
 "Settings" = "Configuració";
@@ -98,6 +97,8 @@
 "15 sec" = "15 seg"; // gemma4:31b
 "30 sec" = "30 seg"; // gemma4:31b
 "60 sec" = "60 seg"; // gemma4:31b
+"Eject" = "Ejectar"; // qwen3.8:27b
+"Enable" = "Activa"; // qwen3.8:27b
 
 // Setup
 "Stats Setup" = "Configuració de Stats";
@@ -133,7 +134,7 @@
 "Stats was updated to v" = "Stats s'ha actualitzat a v%0";
 "Reset settings text" = "Tota la configuració actual serà esborrada i l'aplicació es reiniciarà. Estàs segur/segura de voler fer això?";
 "Deregister text" = "L'ordinador serà desregistrat de System Stats i tancaràs la sessió. Estàs segur que vols fer això?"; // gemma4:31b-it-qat
-"Support text" = "Gràcies per utilitzar Stats!\n\n Mantenir i millorar aquest projecte de codi obert requereix temps i recursos. El vostre suport ens ajuda a continuar oferint una aplicació gratuïta i fiable per a tothom.\n\nSi trobeu útils les estadístiques, penseu a fer una contribució. Cada petita mica ajuda!";
+"Support text" = "Gràcies per utilitzar Stats!\n\n Mantenir i millorar aquest projecte de codi obert requereix temps i recursos. El vostre suport ens ajuda a continuar oferint una aplicació gratuïta i fiable per a tothom.\n\nSi trobeu Stats útil, penseu a fer una contribució. Cada petita mica ajuda!";
 
 // Settings
 "Open Activity Monitor" = "Obre el Visor d'Activitat";
@@ -145,7 +146,9 @@
 "No notifications available in this module" = "No hi ha notificacions disponibles en aquest mòdul"; // gemma4:31b
 "Open Calendar" = "Obrir el calendari"; // gemma4:31b
 "Toggle the module" = "Alternar el mòdul"; // gemma4:31b
+"Preview is unavailable while module is disabled." = "La previsualització no està disponible mentre el mòdul està desactivat.";
 "Open System Stats" = "Obrir System Stats"; // gemma4:31b
+"Close module settings" = "Tancar la configuració del mòdul"; // qwen3.8:27b
 
 // Application settings
 "Check for updates" = "Busca actualitzacions";
@@ -164,10 +167,12 @@
 "Pause the Stats" = "Pausa Stats";
 "Resume the Stats" = "Continua Stats";
 "Combined modules" = "Mòduls combinats";
+"Show icon instead of widgets" = "Mostra la icona en lloc dels ginys";
 "Combined details" = "Detalls combinats";
 "Spacing" = "Espaiat";
 "Choose file" = "Tria el fitxer"; // gemma4:31b
 "Stress tests" = "Proves d'estress"; // gemma4:31b
+"Keep the menubar items position" = "Mantenir la posició dels elements de la barra de menús"; // qwen3.8:27b
 
 // Dashboard
 "Serial number" = "Número de sèrie";
@@ -178,15 +183,19 @@
 "Number of threads" = "%0 fils";
 "Number of e-cores" = "%0 nuclis d'eficiència";
 "Number of p-cores" = "%0 nuclis de rendiment";
-"Number of s-cores" = "%0 supernuclos"; // gemma4:31b
+"Number of s-cores" = "%0 nuclis super"; // gemma4:31b
 "Disks" = "Discs"; // translategemma:4b
 "Display" = "Pantalla"; // translategemma:4b
 
 // Update
 "The latest version of Stats installed" = "L'última versió d'Stats està instal·lada";
 "Downloading..." = "Baixant...";
+"Installing..." = "Instal·lant..."; // qwen3.8:27b
+"Updating..." = "Actualitzant..."; // qwen3.8:27b
+"Stats will restart automatically" = "Stats es reiniciarà automàticament"; // qwen3.8:27b
 "Current version: " = "Versió instal·lada: ";
 "Latest version: " = "Última versió: ";
+"Changelog" = "Registre de canvis"; // qwen3.8:27b
 
 // Widgets
 "Color" = "Color";
@@ -210,7 +219,7 @@
 "Battery widget" = "Bateria";
 "Stack widget" = "Pila"; // translategemma:4b
 "Memory widget" = "Memòria";
-"Static width" = "Ample fixe";
+"Static width" = "Ample fix";
 "Tachometer widget" = "Tacòmetre";
 "State widget" = "Widget d'estat"; // translategemma:4b
 "Text widget" = "Widget de text"; // gemma4:31b
@@ -227,10 +236,11 @@
 "Transparent when no activity" = "Transparent quan no hi hagi activitat";
 "Constant color" = "Color constant";
 "Custom..." = "Personalitzat...";
+"Icon widget" = "Widget d'icona";
+"Animate icon" = "Anima la icona";
 
 // Module Kit
 "Open module settings" = "Obre la configuració del mòdul";
-"Open widget settings" = "Obre la configuració del widget";
 "Update interval" = "Freqüència de refresc";
 "Usage history" = "Historial d'ús";
 "Details" = "Detalls";
@@ -247,6 +257,8 @@
 "Kill process" = "Tanca procés";
 "Keyboard shortcut" = "Combinació de tecles"; // gemma4:31b
 "Listening..." = "Escoltant..."; // translategemma:4b
+"Open in browser" = "Obre al navegador"; // qwen3.8:27b
+"Open module" = "Obrir mòdul"; // qwen3.8:27b
 
 // Modules
 "Number of top processes" = "Nombre de processos principals";
@@ -276,19 +288,22 @@
 "CPU usage threshold" = "Límit d'ús de la CPU";
 "Efficiency cores" = "Nuclis d'eficiència";
 "Performance cores" = "Nuclis de rendiment";
+"Super cores" = "Super nuclis"; // qwen3.8:27b
 "System color" = "Color del sistema";
 "User color" = "Color de l'usuari";
-"Idle color" = "Sense color";
+"Idle color" = "Color inactiu";
 "Cluster grouping" = "Agrupament en cluster";
 "Efficiency cores color" = "Color dels nuclis d'eficiència";
 "Performance cores color" = "Color dels nuclis de rendiment";
+"Super cores color" = "Color dels nuclis super"; // qwen3.8:27b
 "Total load" = "Càrrega total";
 "System load" = "Càrrega del sistema";
 "User load" = "Càrrega de l'usuari";
 "Efficiency cores load" = "Càrrega dels nuclis d'eficiència";
 "Performance cores load" = "Càrrega dels nuclis de rendiment";
-"All cores" = "Tots els nuclos"; // gemma4:31b
-"Load per core" = "Carga per nucli"; // gemma4:31b
+"Super cores load" = "Càrrega dels nuclis super"; // qwen3.8:27b
+"All cores" = "Tots els nuclis"; // gemma4:31b
+"Load per core" = "Càrrega per nucli"; // gemma4:31b
 "Efficiency core" = "Nucli d'eficiència"; // gemma4:31b
 "Performance core" = "Nucli de rendiment"; // gemma4:31b
 "Super core" = "Super nucli"; // gemma4:31b
@@ -300,10 +315,16 @@
 "Model" = "Model";
 "Status" = "Estat";
 "Utilization" = "Ús";
-"Render utilization" = "Utilització del Render";
+"Renderer utilization" = "Utilització del Render";
+"Renderer utilization history" = "Historial d'ús de renderització"; // qwen3.8:27b
 "Tiler utilization" = "Utilització del Tiler";
+"Tiler utilization history" = "Historial d'ús del tiler"; // qwen3.8:27b
 "GPU usage threshold" = "Límit d'ús de la GPU";
 "GPU usage is" = "L'ús de la GPU és %0";
+"ANE utilization" = "Utilització de l'ANE"; // qwen3.8:27b
+"ANE utilization history" = "Historial d'ús de l'ANE"; // qwen3.8:27b
+"FPS history" = "Historial de FPS"; // qwen3.8:27b
+"GPU utilization history" = "Historial d'ús de la GPU"; // qwen3.8:27b
 
 // RAM
 "Memory usage" = "Ús de la memòria";
@@ -325,6 +346,8 @@
 "Free memory (less than)" = "Memòria lliure (menys de)";
 "Swap size" = "Tamany del Swap";
 "Free RAM is" = "La RAM lliure és %0";
+"Pressure" = "Pressió"; // qwen3.8:27b
+"Pressure level" = "Nivell de pressió"; // qwen3.8:27b
 
 // Disk
 "Show removable disks" = "Mostra els discs extraïbles";
@@ -336,7 +359,7 @@
 "Disk utilization threshold" = "Límit d'ús de la utilització del disc";
 "Disk utilization is" = "La utilització del disc és %0";
 "Read color" = "Color per a la lectura";
-"Write color" = "Color per a l'escriptura'";
+"Write color" = "Color per a l'escriptura";
 "Disk usage" = "Ús del disc";
 "Total read" = "Total llegit";
 "Total written" = "Total escrit";
@@ -346,8 +369,6 @@
 "Encrypted" = "Xifrat"; // gemma4:31b-it-qat
 "Writable" = "Escriptible"; // gemma4:31b-it-qat
 "Drives" = "Discos"; // translategemma:4b
-"SMART data" = "Dades SMART"; // translategemma:4b
-"ATA SMART data" = "Dades ATA SMART"; // gemma4:31b
 "Power cycles" = "Cicles d'alimentació"; // gemma4:31b
 "Power on hours" = "Hores de funcionament"; // gemma4:31b
 "Critical warning" = "Avís crític"; // gemma4:31b-it-qat
@@ -360,10 +381,16 @@
 "Reliability degraded" = "Fiabilitat degradada"; // gemma4:31b-it-qat
 "Read-only mode" = "Mode només de lectura"; // gemma4:31b-it-qat
 "Backup failed" = "Còpia de seguretat fallida"; // gemma4:31b-it-qat
+"All disks" = "Tots els discs"; // qwen3.8:27b
+"Disk details" = "Detalls del disc"; // qwen3.8:27b
+"Main color" = "Color principal"; // qwen3.8:27b
+"Read / Write history" = "Historial de lectura / escriptura"; // qwen3.8:27b
+"mounted" = "muntat"; // qwen3.8:27b
+"removable" = "amovible"; // qwen3.8:27b
 
 // Sensors
 "Celsius" = "Celsius";
-"Fahrenheit" = "Gra Celsius"; // translategemma:4b
+"Fahrenheit" = "Fahrenheit"; // translategemma:4b
 "Save the fan speed" = "Guarda la velocitat del ventilador";
 "Fan" = "Ventilador";
 "HID sensors" = "Sensors HID";
@@ -378,7 +405,7 @@
 "To control the fans, enable Stats in System Settings ▸ Login Items." = "Per controlar els ventiladors, activa Stats als Ajustos del sistema ▸ Elements d'inici."; // gemma4:31b
 "Open Login Items" = "Obre els elements d'inici"; // gemma4:31b
 "Could not enable the fan helper" = "No s'ha pogut activar l'ajudant del ventilador"; // gemma4:31b
-"Open System Settings ▸ Login Items, make sure Stats is allowed in the background, then try again." = "Obre els Ajustes del sistema ▸ Elementes d'inici, assegura't que Stats estigui permès en segon pla i després torna-ho a intentar."; // gemma4:31b
+"Open System Settings ▸ Login Items, make sure Stats is allowed in the background, then try again." = "Obre els Ajustos del sistema ▸ Elements d'inici, assegura't que Stats estigui permès en segon pla i després torna-ho a intentar."; // gemma4:31b
 "Fan value" = "Valor del ventilador";
 "Turn off fan" = "Apaga el ventilador";
 "You are going to turn off the fan. This is not recommended action that can damage your mac, are you sure you want to do that?" = "Estàs a punt d'apagar el ventilador. No està recomanat i pot espatllar el teu mac, estàs segur/segura que vols fer això?";
@@ -389,6 +416,8 @@
 "Sensor to show" = "Sensor a mostrar"; // gemma4:31b
 
 // Network
+"Allow access to Wi-Fi details" = "Permet l'accés als detalls de Wi-Fi";
+"Open Location Settings" = "Obre la configuració de la ubicació";
 "Uploading" = "Carregant";
 "Downloading" = "Baixant";
 "Public IP" = "IP Pública";
@@ -411,7 +440,7 @@
 "Widget activation threshold" = "Límit d'activació del giny";
 "Internet connection" = "Connexió a internet";
 "Connectivity host" = "Connectivitat host";
-"Leave empty to disable the check" = "Deixa en blanc per desactivar el check";
+"Leave empty to disable the check" = "Deixa en blanc per desactivar la comprovació";
 "Connectivity history" = "Historial de connectivitat";
 "Auto-refresh public IP address" = "Refresca automàticament l'adreça pública IP";
 "Every hour" = "Cada hora";
@@ -428,6 +457,13 @@
 "Internet connection lost" = "Connexió a Internet perduda"; // gemma4:31b
 "Internet connection established" = "Connexió a internet establida"; // gemma4:31b
 "Show country code instead of emoji" = "Mostrar el codi de país en lloc de l'emoji"; // gemma4:31b
+"DNS Server" = "Servidor DNS"; // qwen3.8:27b
+"Noise" = "Soroll"; // qwen3.8:27b
+"Signal" = "Senyal"; // qwen3.8:27b
+"Speed" = "Velocitat"; // qwen3.8:27b
+"Network interface changed" = "Interfície de xarxa canviada"; // qwen3.8:27b
+"WiFi network changed" = "Xarxa Wi-Fi canviada"; // qwen3.8:27b
+"This will be visible in the text widget" = "Això serà visible al widget de text"; // qwen3.8:27b
 
 // Battery
 "Source" = "Font";
@@ -435,7 +471,6 @@
 "Battery Power" = "Alimentat per bateria";
 "Time" = "Temps";
 "Health" = "Salut";
-"Amperage" = "Amperatge";
 "Voltage" = "Voltatge";
 "Cycles" = "Nombre de cicles";
 "Temperature" = "Temperatura";
@@ -465,9 +500,11 @@
 "On battery" = "Amb bateria"; // gemma4:31b
 "Plugged in" = "Connectat"; // gemma4:31b
 "Charging" = "Carregant"; // gemma4:31b
+"Level" = "Nivell"; // qwen3.8:27b
 
 // Bluetooth
-"No Bluetooth devices are available" = "No hi han dispositius Bluetooth disponibles";
+"No Bluetooth devices are available" = "No hi ha dispositius Bluetooth disponibles";
+"Bluetooth threshold" = "Llindar de Bluetooth"; // qwen3.8:27b
 
 // Clock
 "Time zone" = "Zona horària";
@@ -514,3 +551,25 @@
 "Pink" = "Rosa";
 "Teal" = "Verd-blau";
 "Indigo" = "Indi";
+
+// System Stats
+"Authorization" = "Autorització"; // qwen3.8:27b
+"Identificator" = "Identificador"; // qwen3.8:27b
+"Plan" = "Pla"; // qwen3.8:27b
+"Monitoring" = "Monitorització"; // qwen3.8:27b
+"Modules" = "Mòduls";
+"Control" = "Control";
+"Update" = "Actualitzar"; // qwen3.8:27b
+"Sign in" = "Inicia sessió"; // qwen3.8:27b
+"Sign out" = "Tanca la sessió"; // qwen3.8:27b
+"Deregister" = "Desregistrar"; // qwen3.8:27b
+"Hosts" = "Amfitrions"; // qwen3.8:27b
+"Machines" = "Màquines"; // qwen3.8:27b
+"No hosts yet" = "Encara no hi ha amfitrions"; // qwen3.8:27b
+"No machines yet" = "Encara no hi ha màquines"; // qwen3.8:27b
+"Get notified when a device goes offline or hits a threshold" = "Rebre notificacions quan un dispositiu es desconnecta o supera un llindar"; // qwen3.8:27b
+"It is not recommended to enable remote control unless you know what you are doing." = "No es recomana activar el control remot a menys que sàpigues què estàs fent."; // qwen3.8:27b
+"Live CPU, RAM, disk and network metrics" = "Mètriques en directe de CPU, RAM, disc i xarxa"; // qwen3.8:27b
+"Login to System Stats to see your devices" = "Inicia sessió a System Stats per veure els teus dispositius"; // qwen3.8:27b
+"Monitor HTTP, ICMP and custom endpoints" = "Supervisiona els endpoints HTTP, ICMP i personalitzats"; // qwen3.8:27b
+"Monitor and control your Macs from anywhere. Sign in to your System Stats account to see all your devices and hosts in one place." = "Supervisa i controla els teus Macs des de qualsevol lloc. Inicia sessió al teu compte de System Stats per veure tots els teus dispositius i amfitrions en un sol lloc."; // qwen3.8:27b

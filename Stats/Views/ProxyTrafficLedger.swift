@@ -231,7 +231,11 @@ internal final class ProxyTrafficLedger {
                 self.markPollFailure()
                 return
             }
-            guard let connections = json["connections"] as? [[String: Any]],
+            // mihomo encodes an empty connection list as `"connections": null`;
+            // that is a valid "no connections" answer, not a failed poll.
+            let connections = (json["connections"] as? [[String: Any]])
+                ?? (json["connections"] is NSNull ? [] : nil)
+            guard let connections,
                   let totalUp = (json["uploadTotal"] as? NSNumber)?.int64Value,
                   let totalDown = (json["downloadTotal"] as? NSNumber)?.int64Value else {
                 self.markPollFailure()
@@ -341,7 +345,7 @@ internal final class ProxyTrafficLedger {
         let path = self.configPath
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               let mtime = attrs[.modificationDate] as? Date else { return }
-        guard self.configMtime != mtime else { return }
+        // configMtime is owned by `queue`; compare and update it only there.
         self.queue.async {
             // Do not mark a timestamp as consumed before parsing succeeds;
             // transient TCC/file-write errors must be retried on the next poll.

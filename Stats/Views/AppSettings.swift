@@ -78,10 +78,12 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     
     private var CPUeButton: NSButton?
     private var CPUpButton: NSButton?
+    private var CPUsButton: NSButton?
     private var GPUButton: NSButton?
     
-    private var CPUeTest: CPUeStressTest = CPUeStressTest()
-    private var CPUpTest: CPUpStressTest = CPUpStressTest()
+    private var CPUeTest: CPUStressTest = CPUStressTest(type: .efficiency)
+    private var CPUpTest: CPUStressTest = CPUStressTest(type: .performance)
+    private var CPUsTest: CPUStressTest = CPUStressTest(type: .super)
     private var GPUTest: GPUStressTest? = GPUStressTest()
     
     private var planField: NSTextField?
@@ -127,7 +129,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
                 action: #selector(self.toggleMenuBarPosition),
                 state: self.keepMenuBarPosition
             )),
-            PreferencesRow(localizedString("macOS widgets"), component: switchView(
+            PreferencesRow("macOS widgets", component: switchView(
                 action: #selector(self.toggleSystemWidgetsUpdatesState),
                 state: self.systemWidgetsUpdatesState
             ))
@@ -151,6 +153,11 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
             PreferencesRow(localizedString("Combined modules"), component: switchView(
                 action: #selector(self.toggleCombinedModules),
                 state: self.combinedModulesState
+            )),
+            PreferencesRow(localizedString("Menu bar"), component: selectView(
+                action: #selector(self.toggleCombinedModulesWidget),
+                items: CombinedModulesWidget.all,
+                selected: CombinedModulesWidget.current.rawValue
             )),
             PreferencesRow(component: self.moduleSelector),
             PreferencesRow(localizedString("Spacing"), component: selectView(
@@ -177,13 +184,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
             ))
         ])
         scrollView.stackView.addArrangedSubview(self.combinedModulesView!)
-        self.combinedModulesView?.setRowVisibility(1, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(2, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(3, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(7, newState: self.combinedModulesState)
+        self.updateCombinedModulesSettings()
         self.remoteControlBtn = switchView(
             action: #selector(self.toggleRemoteControlState),
             state: SystemStats.shared.control
@@ -193,27 +194,26 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
             state: SystemStats.shared.update
         )
         self.planField = textView(SystemStats.shared.plan?.rawValue.capitalized ?? "Free")
-        self.remoteView = PreferencesSection(title: localizedString("System Stats"), [
-            PreferencesRow(localizedString("Authorization"), component: buttonView(#selector(self.loginToRemote), text: localizedString("Login"))),
+        self.remoteView = PreferencesSection(title: "System Stats", [
+            PreferencesRow(localizedString("Authorization"), component: buttonView(#selector(self.loginToRemote), text: localizedString("Sign in"))),
             PreferencesRow(localizedString("Identificator"), component: textView(SystemStats.shared.id.uuidString)),
             PreferencesRow(localizedString("Plan"), component: self.planField!),
             PreferencesRow(localizedString("Monitoring"), component: switchView(
                 action: #selector(self.toggleRemoteMonitoringState),
                 state: SystemStats.shared.monitoring
             )),
+            PreferencesRow(id: "monitoring_modules", component: buttonView(
+                #selector(self.selectRemoteMonitoringModules), text: localizedString("Modules")
+            )),
             PreferencesRow(localizedString("Control"), component: self.remoteControlBtn!),
             PreferencesRow(localizedString("Update"), component: self.remoteUpdatesBtn!),
-            PreferencesRow(component: buttonView(#selector(self.logoutFromRemote), text: localizedString("Logout"))),
+            PreferencesRow(component: buttonView(#selector(self.logoutFromRemote), text: localizedString("Sign out"))),
             PreferencesRow(component: buttonView(#selector(self.deregisterFromRemote), text: localizedString("Deregister")))
         ])
         scrollView.stackView.addArrangedSubview(self.remoteView!)
-        self.remoteView?.setRowVisibility(1, newState: false)
-        self.remoteView?.setRowVisibility(2, newState: false)
-        self.remoteView?.setRowVisibility(3, newState: false)
-        self.remoteView?.setRowVisibility(4, newState: false)
-        self.remoteView?.setRowVisibility(5, newState: false)
-        self.remoteView?.setRowVisibility(6, newState: false)
-        self.remoteView?.setRowVisibility(7, newState: false)
+        for row in 1...8 {
+            self.remoteView?.setRowVisibility(row, newState: false)
+        }
         
         scrollView.stackView.addArrangedSubview(PreferencesSection(title: localizedString("Settings"), [
             PreferencesRow(
@@ -242,16 +242,25 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         
         let CPUeButton = buttonView(#selector(self.toggleCPUeStressTest), text: localizedString("Run"))
         let CPUpButton = buttonView(#selector(self.toggleCPUpStressTest), text: localizedString("Run"))
+        let CPUsButton = buttonView(#selector(self.toggleCPUsStressTest), text: localizedString("Run"))
         let GPUButton = buttonView(#selector(self.toggleGPUStressTest), text: localizedString("Run"))
         
         self.CPUeButton = CPUeButton
         self.CPUpButton = CPUpButton
+        self.CPUsButton = CPUsButton
         self.GPUButton = GPUButton
         
-        var tests = [
-            PreferencesRow(localizedString("Efficiency cores"), component: CPUeButton),
-            PreferencesRow(localizedString("Performance cores"), component: CPUpButton)
-        ]
+        let cpu = SystemKit.shared.device.info.cpu
+        var tests: [PreferencesRow] = []
+        if (cpu?.eCores ?? 0) > 0 {
+            tests.append(PreferencesRow(localizedString("Efficiency cores"), component: CPUeButton))
+        }
+        if (cpu?.pCores ?? 1) > 0 {
+            tests.append(PreferencesRow(localizedString("Performance cores"), component: CPUpButton))
+        }
+        if (cpu?.sCores ?? 0) > 0 {
+            tests.append(PreferencesRow(localizedString("Super cores"), component: CPUsButton))
+        }
         if self.GPUTest != nil {
             tests.append(PreferencesRow(localizedString("GPU"), component: GPUButton))
         }
@@ -270,6 +279,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     
     deinit {
         NotificationCenter.default.removeObserver(self, name: .fanHelperState, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .remoteState, object: nil)
     }
     
     internal func viewWillAppear() {
@@ -304,7 +314,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         container.yPlacement = .center
         container.xPlacement = .center
         
-        let iconView: NSImageView = NSImageView(image: NSImage(named: NSImage.Name("AppIcon"))!)
+        let iconView: NSImageView = NSImageView(image: NSImage(named: NSImage.Name("Stats"))!)
         
         let statsName: NSTextField = TextView(frame: NSRect(x: 0, y: 0, width: view.frame.width, height: 22))
         statsName.alignment = .center
@@ -359,7 +369,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
             DispatchQueue.main.async(execute: {
                 if self.updateWindow == nil {
                     let w = UpdateWindow()
-                    w.onClose = { [weak self] in self?.updateWindow = nil }
+                    w.onClose = { [weak self = self] in self?.updateWindow = nil }
                     self.updateWindow = w
                 }
                 self.updateWindow?.open(version, settingButton: true)
@@ -381,8 +391,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     @objc private func toggleDock(_ sender: NSButton) {
         let state = sender.state
         Store.shared.set(key: "dockIcon", value: state == NSControl.StateValue.on)
-        let dockIconStatus = state == NSControl.StateValue.on ? NSApplication.ActivationPolicy.regular : NSApplication.ActivationPolicy.accessory
-        NSApp.setActivationPolicy(dockIconStatus)
+        NSApp.updateWindows()
         if state == .off {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
@@ -397,13 +406,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     
     @objc private func toggleCombinedModules(_ sender: NSButton) {
         self.combinedModulesState = sender.state == NSControl.StateValue.on
-        self.combinedModulesView?.setRowVisibility(1, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(2, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(3, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(7, newState: self.combinedModulesState)
+        self.updateCombinedModulesSettings()
         NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: nil)
     }
 
@@ -411,6 +414,32 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         guard let field = obj.object as? NSTextField, field === self.stocksField else { return }
         Store.shared.set(key: StockPortal.configurationKey, value: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
         NotificationCenter.default.post(name: StockPortal.configurationDidChange, object: nil)
+    }
+    
+    private func updateCombinedModulesSettings() {
+        // Rows: 0 combined, 1 menu bar display, 2 module selector, 3 spacing,
+        // 4 separator, 5 combined details, 6 single icon (fork dashboard),
+        // 7 stocks portfolio, 8 auto lid-sleep prevention.
+        // The fork dashboard ("Single icon") overrides upstream's display
+        // picker, so the picker and the inline-widget options hide while it is on.
+        let on = self.combinedModulesState
+        let dashboard = self.combinedModulesIcon
+        let display = CombinedModulesWidget.current
+        self.combinedModulesView?.setRowVisibility(1, newState: on && !dashboard)
+        self.combinedModulesView?.setRowVisibility(2, newState: on && (dashboard || display != .icon))
+        for row in 3...5 {
+            self.combinedModulesView?.setRowVisibility(row, newState: on && !dashboard && display == .widgets)
+        }
+        for row in 6...8 {
+            self.combinedModulesView?.setRowVisibility(row, newState: on)
+        }
+    }
+    
+    @objc private func toggleCombinedModulesWidget(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String, let widget = CombinedModulesWidget(rawValue: key) else { return }
+        CombinedModulesWidget.current = widget
+        self.updateCombinedModulesSettings()
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
     }
     
     @objc private func toggleCombinedModulesSpacing(_ sender: NSMenuItem) {
@@ -431,6 +460,7 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
 
     @objc private func toggleCombinedModulesIcon(_ sender: NSButton) {
         self.combinedModulesIcon = sender.state == NSControl.StateValue.on
+        self.updateCombinedModulesSettings()
         NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: nil)
     }
 
@@ -512,6 +542,16 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
         }
     }
     
+    @objc private func toggleCPUsStressTest() {
+        if self.CPUsTest.isRunning {
+            self.CPUsTest.stop()
+            self.CPUsButton?.title = localizedString("Run")
+        } else {
+            self.CPUsTest.start()
+            self.CPUsButton?.title = localizedString("Stop")
+        }
+    }
+    
     @objc private func toggleGPUStressTest() {
         guard let test = self.GPUTest else { return }
         
@@ -526,6 +566,34 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     
     @objc private func toggleRemoteMonitoringState(_ sender: NSButton) {
         SystemStats.shared.monitoring = sender.state == NSControl.StateValue.on
+        self.remoteView?.setRowVisibility("monitoring_modules", newState: SystemStats.shared.monitoring)
+    }
+    @objc private func selectRemoteMonitoringModules(_ sender: NSButton) {
+        let supported = [ModuleType.CPU, .GPU, .RAM, .disk, .sensors, .network, .battery].map { $0.stringValue }
+        let list = modules.filter { $0.available && $0.enabled && supported.contains($0.name) }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        
+        list.forEach { module in
+            let item = NSMenuItem(title: localizedString(module.name), action: #selector(self.toggleRemoteMonitoringModule), keyEquivalent: "")
+            item.target = self
+            item.representedObject = module.name
+            item.state = SystemStats.shared.isMonitoringEnabled(for: module.name) ? .on : .off
+            menu.addItem(item)
+        }
+        if list.isEmpty {
+            let item = NSMenuItem(title: localizedString("None"), action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+    @objc private func toggleRemoteMonitoringModule(_ sender: NSMenuItem) {
+        guard let module = sender.representedObject as? String else { return }
+        let enabled = sender.state != .on
+        SystemStats.shared.setMonitoring(enabled, for: module)
+        sender.state = enabled ? .on : .off
     }
     @objc private func toggleRemoteControlState(_ sender: NSButton) {
         if sender.state == .on {
@@ -577,25 +645,11 @@ class ApplicationSettings: NSStackView, NSTextFieldDelegate {
     
     private func setRemoteSettings(_ auth: Bool) {
         DispatchQueue.main.async {
-            if auth {
-                self.remoteView?.setRowVisibility(1, newState: true)
-                self.remoteView?.setRowVisibility(2, newState: true)
-                self.remoteView?.setRowVisibility(3, newState: true)
-                self.remoteView?.setRowVisibility(4, newState: true)
-                self.remoteView?.setRowVisibility(5, newState: true)
-                self.remoteView?.setRowVisibility(6, newState: true)
-                self.remoteView?.setRowVisibility(7, newState: true)
-                self.remoteView?.setRowVisibility(0, newState: false)
-            } else {
-                self.remoteView?.setRowVisibility(0, newState: true)
-                self.remoteView?.setRowVisibility(1, newState: false)
-                self.remoteView?.setRowVisibility(2, newState: false)
-                self.remoteView?.setRowVisibility(3, newState: false)
-                self.remoteView?.setRowVisibility(4, newState: false)
-                self.remoteView?.setRowVisibility(5, newState: false)
-                self.remoteView?.setRowVisibility(6, newState: false)
-                self.remoteView?.setRowVisibility(7, newState: false)
+            for row in 1...8 {
+                self.remoteView?.setRowVisibility(row, newState: auth)
             }
+            self.remoteView?.setRowVisibility(0, newState: !auth)
+            self.remoteView?.setRowVisibility("monitoring_modules", newState: auth && SystemStats.shared.monitoring)
         }
     }
     

@@ -251,26 +251,31 @@ internal final class IPGeolocationReader {
             request.httpMethod = "GET"
             request.timeoutInterval = 5
             request.setValue("application/json", forHTTPHeaderField: "Accept")
+            // the completion must know which task it belongs to: a request
+            // cancelled by cancelAll() still calls back and must not finish a
+            // newer lookup for the same IP
+            var created: URLSessionDataTask?
             let task = self.session.dataTask(with: request) { [weak self] data, response, error in
                 guard let self else { return }
                 if let error {
-                    self.finish(ip: ip, result: .failure(error))
+                    self.finish(ip: ip, task: created, result: .failure(error))
                     return
                 }
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    self.finish(ip: ip, result: .failure(URLError(.badServerResponse)))
+                    self.finish(ip: ip, task: created, result: .failure(URLError(.badServerResponse)))
                     return
                 }
                 guard let data else {
-                    self.finish(ip: ip, result: .failure(URLError(.zeroByteResource)))
+                    self.finish(ip: ip, task: created, result: .failure(URLError(.zeroByteResource)))
                     return
                 }
                 guard let location = IPGeolocationCore.decode(data) else {
-                    self.finish(ip: ip, result: .success(nil))
+                    self.finish(ip: ip, task: created, result: .success(nil))
                     return
                 }
-                self.finish(ip: ip, result: .success(location))
+                self.finish(ip: ip, task: created, result: .success(location))
             }
+            created = task
             self.tasks[ip] = task
             task.resume()
         }
@@ -284,8 +289,9 @@ internal final class IPGeolocationReader {
         }
     }
 
-    private func finish(ip: String, result: Result<Network_IPLocation?, Error>) {
+    private func finish(ip: String, task: URLSessionDataTask? = nil, result: Result<Network_IPLocation?, Error>) {
         self.stateQueue.async {
+            if let task, self.tasks[ip] !== task { return } // superseded / cancelled
             self.tasks.removeValue(forKey: ip)
             if case let .success(location) = result {
                 // Cache an explicit "no location" response as well. This keeps
