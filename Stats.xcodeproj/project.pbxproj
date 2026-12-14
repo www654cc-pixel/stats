@@ -36,6 +36,7 @@
 		5CA1B2092E4A000000000001 /* StockPortal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B20A2E4A000000000001 /* StockPortal.swift */; };
 		5CA1B2242E4D000000000001 /* HomeAssistantPortal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2252E4D000000000001 /* HomeAssistantPortal.swift */; };
 		5CA1B2322E900000000000001 /* HomeAssistantLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2332E900000000000001 /* HomeAssistantLauncherTests.swift */; };
+		5CA1B2342E90000000000001 /* LidSleepControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA1B2352E90000000000001 /* LidSleepControllerTests.swift */; };
 		5C21D810296C7B81005BA16D /* PowerFlowPortal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C21D811296C7B81005BA16D /* PowerFlowPortal.swift */; };
 		5C21D812296C7B81005BA16D /* MetricTiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C21D813296C7B81005BA16D /* MetricTiles.swift */; };
 		5C2229A329CCB3C400F00E69 /* Clock.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5C22299D29CCB3C400F00E69 /* Clock.framework */; };
@@ -600,6 +601,7 @@
 		5CA1B20A2E4A000000000001 /* StockPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StockPortal.swift; sourceTree = "<group>"; };
 		5CA1B2252E4D000000000001 /* HomeAssistantPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAssistantPortal.swift; sourceTree = "<group>"; };
 		5CA1B2332E900000000000001 /* HomeAssistantLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAssistantLauncherTests.swift; sourceTree = "<group>"; };
+		5CA1B2352E90000000000001 /* LidSleepControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LidSleepControllerTests.swift; sourceTree = "<group>"; };
 		5C21D80F296C7B81005BA16D /* LauncherPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LauncherPortal.swift; sourceTree = "<group>"; };
 		5C21D811296C7B81005BA16D /* PowerFlowPortal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerFlowPortal.swift; sourceTree = "<group>"; };
 		5C21D813296C7B81005BA16D /* MetricTiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricTiles.swift; sourceTree = "<group>"; };
@@ -1400,6 +1402,7 @@
 				369463B2B7EA4AF0A895A9B6 /* Kit.swift */,
 				5CA1B20C2E4C000000000001 /* ChinaHolidays.swift */,
 				5CA1B2332E900000000000001 /* HomeAssistantLauncherTests.swift */,
+				5CA1B2352E90000000000001 /* LidSleepControllerTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -2499,6 +2502,7 @@
 				4A05F9BD83C04F70BFFF7F37 /* Kit.swift in Sources */,
 				5CA1B20B2E4C000000000001 /* ChinaHolidays.swift in Sources */,
 				5CA1B2322E900000000000001 /* HomeAssistantLauncherTests.swift in Sources */,
+				5CA1B2342E90000000000001 /* LidSleepControllerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

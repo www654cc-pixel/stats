@@ -146,6 +146,13 @@
 "Available on external power only" = "仅接通外接电源时可用";
 "Lid sleep prevention active" = "合盖防睡眠";
 "Sleep prevention unavailable" = "防睡眠不可用";
+"Lid sleep setup required" = "合盖防睡眠需授权";
+"Lid sleep setup tooltip" = "需一次性配置 pmset 免密规则，见 scripts/install-lid-sleep-sudoers.sh";
+"Lid sleep restore failed" = "恢复休眠失败，正在重试";
+"Lid sleep external control" = "其他程序已禁用休眠";
+"Lid sleep watchdog failed" = "防睡眠守护进程异常";
+"Lid sleep sleepnow failed" = "拔电触发休眠失败";
+"Lid sleep state unknown" = "无法确认系统休眠状态";
 "Auto-enable lid sleep prevention on external power" = "插电时自动开启合盖防睡眠";
 "Report a bug" = "报告漏洞";
 "Support the application" = "支持本应用";

@@ -4,6 +4,7 @@
 //
 
 import Cocoa
+import Darwin
 import Kit
 import IOKit.ps
 import IOKit.pwr_mgt
@@ -59,186 +60,2289 @@ internal struct PowerFlowModel {
 
 // MARK: - lid sleep prevention
 
-/// Keeps the current process from allowing ordinary system sleep while lid
-/// sleep prevention is active. This is deliberately a process-scoped assertion
-/// rather than a persistent `pmset` change, so quitting Stats restores normal
-/// sleep. The controller monitors power even when the overview panel is hidden,
-/// auto-enables on external power when the preference is on, and stays active
-/// after the panel is closed so the user can shut the lid.
-private final class LidSleepController {
-    private var assertionID: IOPMAssertionID = 0
-    private var powerMonitorTimer: Timer?
-    private var source: CFRunLoopSource?
-    private var loop: CFRunLoop?
-    private var wakeObserver: NSObjectProtocol?
-    private var isMonitoring = false
-    // Manual off lasts only for the current AC session. Unplugging clears it
-    // so the next plug-in can auto-enable again.
-    private var userDisabledThisSession = false
-    private(set) var isEnabled = false
-    private(set) var lastError: IOReturn?
-    var onChange: (() -> Void)?
+internal enum LidSleepError: Error, Equatable {
+    case authorizationRequired
+    case commandFailed(Int32)
+    case assertionFailed(IOReturn)
+    case watchdogFailed
+    case verificationFailed
+    case sleepNowFailed(Int32)
+    case externalPowerRequired
+    case externallyControlled
+}
 
-    private var autoEnableOnExternalPower: Bool {
-        Store.shared.bool(key: "CombinedModules_autoLidSleepOnExternalPower", defaultValue: true)
+internal protocol LidSleepBackend: AnyObject {
+    func externalPowerIsConnected() -> Bool
+    func isLidClosed() -> Bool
+    func hasExternalDisplay() -> Bool
+    /// Tri-state kernel read: true (SleepDisabled=1), false (SleepDisabled=0), nil (unreadable).
+    func readSystemSleepDisabled() -> Bool?
+    /// Starts the single-writer lease daemon (with cross-session lock & READY handshake).
+    func startWriterDaemon() -> Result<Void, LidSleepError>
+    /// Asks the single-writer daemon to enable SleepDisabled=1, verify read-back, and arm its lease.
+    func daemonEnable(hasExternalDisplay: Bool) -> Result<Void, LidSleepError>
+    /// Asks the single-writer daemon to adopt an existing Stats-owned SleepDisabled=1 session.
+    func daemonAdopt(hasExternalDisplay: Bool) -> Result<Void, LidSleepError>
+    /// Renews the lease and updates external display state.
+    func daemonHeartbeat(hasExternalDisplay: Bool) -> Result<Void, LidSleepError>
+    /// Asks the single-writer daemon to restore SleepDisabled=0, verify read-back, and
+    /// (only when triggerSleepIfLidClosed is true AND power is explicitly Battery Power,
+    /// lid is closed, and no external display is attached) trigger pmset sleepnow once.
+    func daemonDisable(triggerSleepIfLidClosed: Bool, hasExternalDisplay: Bool) -> Result<Void, LidSleepError>
+    /// Triggers immediate clamshell sleep once (used by post-undock grace window after SleepDisabled=0 is confirmed).
+    func triggerClamshellSleepNow() -> Result<Void, LidSleepError>
+    /// Requests clean exit of the single-writer daemon. Succeeds only when disarmed.
+    func stopWriterDaemonGracefully()
+    func isWriterDaemonRunning() -> Bool
+    func createPreventSystemSleepAssertion(reason: String) -> Result<IOPMAssertionID, LidSleepError>
+    func releaseAssertion(_ assertionID: IOPMAssertionID) -> IOReturn
+}
+
+internal struct LidSleepWatchdogConfig {
+    var sudoPath: String = "/usr/bin/sudo"
+    var pmsetPath: String = "/usr/bin/pmset"
+    var ioregPath: String = "/usr/sbin/ioreg"
+    var lockDirPath: String? = nil
+    var launchViaLaunchctl: Bool = true
+    var checkIntervalCentiseconds: Int = 200
+    var leaseSeconds: Double = 15
+    var retryIntervalSeconds: Double = 1
+    var maxRetryIntervalSeconds: Double = 10
+    var commandTimeoutSeconds: Double = 3
+    var probeTimeoutSeconds: Double = 2
+    var sleepTimeoutSeconds: Double = 5
+    var lockWaitSeconds: Double = 1.5
+    var readyTimeoutSeconds: Double = 3
+}
+
+/// Thread-safe line reader for synchronous request/response IPC over a pipe.
+/// Owns the underlying FileHandle for the lifetime of the reader thread to avoid close-vs-read races.
+private final class PipeLineReader {
+    private let fileHandle: FileHandle
+    private let fd: Int32
+    private let condition = NSCondition()
+    private var lines: [String] = []
+    private var closed = false
+    private var started = false
+
+    init(fileHandle: FileHandle) {
+        self.fileHandle = fileHandle
+        self.fd = fileHandle.fileDescriptor
     }
 
-    func startMonitoring() {
-        guard !self.isMonitoring else {
-            self.syncWithPowerState()
+    func start() {
+        self.condition.lock()
+        guard !self.started else {
+            self.condition.unlock()
             return
         }
+        self.started = true
+        self.condition.unlock()
 
-        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-        if let created = IOPSNotificationCreateRunLoopSource({ context in
-            guard let context else { return }
-            let controller = Unmanaged<LidSleepController>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async {
-                guard controller.isMonitoring else { return }
-                controller.syncWithPowerState()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var buffer = Data()
+            var chunk = [UInt8](repeating: 0, count: 1024)
+            while true {
+                let n = Darwin.read(self.fd, &chunk, chunk.count)
+                if n > 0 {
+                    buffer.append(contentsOf: chunk[0..<n])
+                    while let nlIndex = buffer.firstIndex(of: 0x0A) {
+                        let lineData = buffer[..<nlIndex]
+                        buffer.removeSubrange(...nlIndex)
+                        let line = String(data: lineData, encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        self.condition.lock()
+                        self.lines.append(line)
+                        self.condition.broadcast()
+                        self.condition.unlock()
+                    }
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    if !buffer.isEmpty {
+                        let line = String(data: buffer, encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        buffer.removeAll()
+                        self.condition.lock()
+                        self.lines.append(line)
+                        self.condition.unlock()
+                    }
+                    self.condition.lock()
+                    self.closed = true
+                    self.condition.broadcast()
+                    self.condition.unlock()
+                    try? self.fileHandle.close()
+                    break
+                }
             }
-        }, context) {
-            let source = created.takeRetainedValue()
-            self.source = source
-            self.loop = CFRunLoopGetMain()
-            CFRunLoopAddSource(self.loop, source, .commonModes)
-        } else {
-            // Fallback: still detect plug-in with the popup closed.
-            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-                self?.syncWithPowerState()
+        }
+    }
+
+    func readLine(timeout: TimeInterval) -> String? {
+        let deadline = Date().addingTimeInterval(timeout)
+        self.condition.lock()
+        defer { self.condition.unlock() }
+        while self.lines.isEmpty && !self.closed {
+            if !self.condition.wait(until: deadline) {
+                return nil
             }
-            timer.tolerance = 1
-            RunLoop.main.add(timer, forMode: .common)
-            self.powerMonitorTimer = timer
         }
-
-        self.wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.syncWithPowerState()
+        if !self.lines.isEmpty {
+            return self.lines.removeFirst()
         }
+        return nil
+    }
+}
 
-        self.isMonitoring = true
-        self.syncWithPowerState()
+/// Real macOS backend for true clamshell sleep prevention.
+///
+/// All writes to `pmset -a disablesleep 1/0` and `pmset sleepnow` are serialized
+/// through a single-writer lease daemon protected by a cross-session lock.
+/// External commands inside the daemon run with bounded timeouts and forced
+/// termination/reaping so a hung command can never block recovery or leave an
+/// out-of-order write behind. Once armed, the daemon never gives up on restoring
+/// `SleepDisabled = 0`, using bounded exponential backoff until kernel read-back
+/// explicitly confirms `No`/`0`.
+internal final class SystemLidSleepBackend: LidSleepBackend {
+    private let config: LidSleepWatchdogConfig
+    private let ipcLock = NSLock()
+    private var daemonProcess: Process?
+    private var daemonPID: pid_t?
+    private var daemonJobLabel: String?
+    private var daemonStdin: FileHandle?
+    private var daemonReader: PipeLineReader?
+    private var nextSeq: UInt64 = 1
+
+    init(config: LidSleepWatchdogConfig = LidSleepWatchdogConfig()) {
+        self.config = config
     }
 
-    func stopMonitoring() {
-        self.powerMonitorTimer?.invalidate()
-        self.powerMonitorTimer = nil
-        if let observer = self.wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            self.wakeObserver = nil
+    internal var daemonProcessIdentifier: pid_t? {
+        self.ipcLock.lock()
+        defer { self.ipcLock.unlock() }
+        if let pid = self.daemonPID, kill(pid, 0) == 0 {
+            return pid
         }
-        if let runLoop = self.loop, let source = self.source {
-            CFRunLoopRemoveSource(runLoop, source, .commonModes)
+        if let process = self.daemonProcess, process.isRunning {
+            return process.processIdentifier
         }
-        self.source = nil
-        self.loop = nil
-        self.isMonitoring = false
+        return nil
     }
 
-    /// Re-evaluate the assertion from the current adapter state and preference.
-    func syncWithPowerState() {
-        let onPower = self.externalPowerIsConnected()
-        if !onPower {
-            self.userDisabledThisSession = false
-            self.releaseAssertion()
-            self.onChange?()
-            return
+    internal static func isACPower(providingType: String?, sourceDescriptions: [[String: Any]]) -> Bool {
+        if let providingType {
+            return providingType == (kIOPSACPowerValue as String)
         }
-
-        if self.autoEnableOnExternalPower && !self.userDisabledThisSession {
-            _ = self.takeAssertion()
-        }
-        self.onChange?()
-    }
-
-    /// The settings toggle was changed. Turning it on should enable now if
-    /// the Mac is already on external power; turning it off only stops future
-    /// auto-enabling and leaves a current assertion in place.
-    func applyPreferenceChange() {
-        if self.autoEnableOnExternalPower {
-            self.userDisabledThisSession = false
-        }
-        self.syncWithPowerState()
-    }
-
-    /// Moon-button toggle for the current power session.
-    func userToggle() {
-        if self.isEnabled {
-            self.userDisabledThisSession = true
-            self.releaseAssertion()
-        } else {
-            self.userDisabledThisSession = false
-            _ = self.takeAssertion()
-        }
-    }
-
-    @discardableResult
-    func enable() -> Bool {
-        self.userDisabledThisSession = false
-        return self.takeAssertion()
-    }
-
-    func disable() {
-        self.releaseAssertion()
-    }
-
-    func externalPowerIsConnected() -> Bool {
-        let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as [CFTypeRef]
-        for source in sources {
-            guard let description = IOPSGetPowerSourceDescription(snapshot, source).takeUnretainedValue() as? [String: Any] else { continue }
-            if (description[kIOPSPowerSourceStateKey] as? String) != "Battery Power" {
+        for description in sourceDescriptions {
+            if let state = description[kIOPSPowerSourceStateKey] as? String,
+               state == (kIOPSACPowerValue as String) {
                 return true
             }
         }
         return false
     }
 
-    @discardableResult
-    private func takeAssertion() -> Bool {
-        guard !self.isEnabled else { return true }
+    func externalPowerIsConnected() -> Bool {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
+            return false
+        }
+        let providingType = IOPSGetProvidingPowerSourceType(snapshot)?.takeRetainedValue() as? String
+        let sources = (IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef]) ?? []
+        var descriptions: [[String: Any]] = []
+        descriptions.reserveCapacity(sources.count)
+        for source in sources {
+            if let description = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any] {
+                descriptions.append(description)
+            }
+        }
+        return Self.isACPower(providingType: providingType, sourceDescriptions: descriptions)
+    }
 
+    func isLidClosed() -> Bool {
+        self.readRootDomainBool(key: "AppleClamshellState") ?? false
+    }
+
+    /// Thread-safe CoreGraphics display check (safe to call from background workQueue).
+    func hasExternalDisplay() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+            return false
+        }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else {
+            return false
+        }
+        return displays.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
+    }
+
+    func readSystemSleepDisabled() -> Bool? {
+        self.readRootDomainBool(key: "SleepDisabled")
+    }
+
+    func triggerClamshellSleepNow() -> Result<Void, LidSleepError> {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: self.config.pmsetPath)
+        process.arguments = ["sleepnow"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+
+        do {
+            try process.run()
+        } catch {
+            Kit.error("Failed to trigger delayed clamshell sleep: \(error)")
+            return .failure(.sleepNowFailed(-1))
+        }
+
+        if done.wait(timeout: .now() + self.config.sleepTimeoutSeconds) == .timedOut {
+            process.terminate()
+            _ = done.wait(timeout: .now() + 1)
+            return .failure(.sleepNowFailed(-1))
+        }
+
+        if process.terminationStatus == 0 {
+            return .success(())
+        }
+        return .failure(.sleepNowFailed(process.terminationStatus))
+    }
+
+    func createPreventSystemSleepAssertion(reason: String) -> Result<IOPMAssertionID, LidSleepError> {
         var newAssertionID: IOPMAssertionID = 0
         let result = IOPMAssertionCreateWithName(
             kIOPMAssertionTypePreventSystemSleep as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            localizedString("Prevent sleep when lid is closed") as CFString,
+            reason as CFString,
             &newAssertionID
         )
         guard result == kIOReturnSuccess else {
-            self.lastError = result
-            error("Failed to create lid sleep-prevention assertion: IOReturn \(result)")
-            return false
+            return .failure(.assertionFailed(result))
         }
-
-        self.assertionID = newAssertionID
-        self.isEnabled = true
-        self.lastError = nil
-        return true
+        return .success(newAssertionID)
     }
 
-    private func releaseAssertion() {
-        guard self.isEnabled else {
-            self.lastError = nil
+    func releaseAssertion(_ assertionID: IOPMAssertionID) -> IOReturn {
+        IOPMAssertionRelease(assertionID)
+    }
+
+    private func isDaemonAliveLocked() -> Bool {
+        if let process = self.daemonProcess {
+            return process.isRunning && self.daemonStdin != nil && self.daemonReader != nil
+        }
+        if let pid = self.daemonPID {
+            return kill(pid, 0) == 0 && self.daemonStdin != nil && self.daemonReader != nil
+        }
+        return false
+    }
+
+    func isWriterDaemonRunning() -> Bool {
+        self.ipcLock.lock()
+        defer { self.ipcLock.unlock() }
+        return self.isDaemonAliveLocked()
+    }
+
+    func startWriterDaemon() -> Result<Void, LidSleepError> {
+        self.ipcLock.lock()
+        defer { self.ipcLock.unlock() }
+
+        if self.isDaemonAliveLocked() {
+            return .success(())
+        }
+        self.clearDeadDaemonHandlesLocked()
+
+        if self.config.launchViaLaunchctl {
+            return self.startWriterDaemonViaLaunchctlLocked()
+        }
+        return self.startWriterDaemonDirectLocked()
+    }
+
+    private func buildDaemonEnvironment(extra: [String: String] = [:]) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["STATS_SUDO_BIN"] = self.config.sudoPath
+        env["STATS_PMSET_BIN"] = self.config.pmsetPath
+        env["STATS_IOREG_BIN"] = self.config.ioregPath
+        if let lockDirPath = self.config.lockDirPath {
+            env["STATS_WATCHDOG_LOCK_DIR"] = lockDirPath
+        }
+        env["STATS_WATCHDOG_CHECK_CS"] = String(max(1, self.config.checkIntervalCentiseconds))
+        env["STATS_WATCHDOG_LEASE_SECONDS"] = String(self.config.leaseSeconds)
+        env["STATS_WATCHDOG_RETRY_INTERVAL"] = String(self.config.retryIntervalSeconds)
+        env["STATS_WATCHDOG_MAX_RETRY_INTERVAL"] = String(max(self.config.retryIntervalSeconds, self.config.maxRetryIntervalSeconds))
+        env["STATS_WATCHDOG_CMD_TIMEOUT"] = String(self.config.commandTimeoutSeconds)
+        env["STATS_WATCHDOG_PROBE_TIMEOUT"] = String(self.config.probeTimeoutSeconds)
+        env["STATS_WATCHDOG_SLEEP_TIMEOUT"] = String(self.config.sleepTimeoutSeconds)
+        env["STATS_WATCHDOG_LOCK_WAIT"] = String(self.config.lockWaitSeconds)
+        env["STATS_PARENT_PID"] = String(getpid())
+        for (k, v) in extra {
+            env[k] = v
+        }
+        return env
+    }
+
+    private static func shellSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+
+    /// Launches the single-writer daemon in an independent launchd job via `launchctl submit`
+    /// so macOS RunningBoard / launchd does NOT cascade-SIGKILL it if Stats crashes or is `kill -9`'d.
+    private func startWriterDaemonViaLaunchctlLocked() -> Result<Void, LidSleepError> {
+        Self.pruneExitedGuardJobs()
+
+        let ipcDir = URL(fileURLWithPath: "/tmp/stats-lid-sleep-ipc.\(UUID().uuidString)")
+        let cmdFifo = ipcDir.appendingPathComponent("cmd.fifo").path
+        let rspFifo = ipcDir.appendingPathComponent("rsp.fifo").path
+        let scriptPath = ipcDir.appendingPathComponent("daemon.zsh").path
+        let plistPath = ipcDir.appendingPathComponent("job.plist").path
+        let jobLabel = "eu.exelban.Stats.lidSleepGuard.\(getpid()).\(UUID().uuidString.prefix(8))"
+        let domainTarget = "gui/\(getuid())"
+
+        do {
+            try FileManager.default.createDirectory(at: ipcDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            Kit.error("Failed to create lid-sleep IPC directory: \(error)")
+            return .failure(.watchdogFailed)
+        }
+
+        guard mkfifo(cmdFifo, 0o600) == 0, mkfifo(rspFifo, 0o600) == 0 else {
+            try? FileManager.default.removeItem(at: ipcDir)
+            Kit.error("Failed to create lid-sleep IPC FIFOs: errno=\(errno)")
+            return .failure(.watchdogFailed)
+        }
+
+        let envMap = self.buildDaemonEnvironment(extra: [
+            "STATS_IPC_DIR": ipcDir.path,
+            "STATS_CMD_FIFO": cmdFifo,
+            "STATS_RSP_FIFO": rspFifo
+        ])
+        let exportedKeys = [
+            "STATS_SUDO_BIN",
+            "STATS_PMSET_BIN",
+            "STATS_IOREG_BIN",
+            "STATS_WATCHDOG_LOCK_DIR",
+            "STATS_WATCHDOG_CHECK_CS",
+            "STATS_WATCHDOG_LEASE_SECONDS",
+            "STATS_WATCHDOG_RETRY_INTERVAL",
+            "STATS_WATCHDOG_MAX_RETRY_INTERVAL",
+            "STATS_WATCHDOG_CMD_TIMEOUT",
+            "STATS_WATCHDOG_PROBE_TIMEOUT",
+            "STATS_WATCHDOG_SLEEP_TIMEOUT",
+            "STATS_WATCHDOG_LOCK_WAIT",
+            "STATS_PARENT_PID",
+            "STATS_IPC_DIR",
+            "STATS_CMD_FIFO",
+            "STATS_RSP_FIFO"
+        ]
+        var scriptLines: [String] = ["#!/bin/zsh -f"]
+        for key in exportedKeys {
+            if let val = envMap[key] {
+                scriptLines.append("export \(key)=\(Self.shellSingleQuote(val))")
+            }
+        }
+        scriptLines.append(Self.watchdogScript)
+        let fullScript = scriptLines.joined(separator: "\n") + "\n"
+
+        do {
+            try fullScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptPath)
+
+            let plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+              <key>Label</key>
+              <string>\(jobLabel)</string>
+              <key>ProgramArguments</key>
+              <array>
+                <string>/bin/zsh</string>
+                <string>-f</string>
+                <string>\(scriptPath)</string>
+              </array>
+              <key>RunAtLoad</key>
+              <true/>
+              <key>KeepAlive</key>
+              <false/>
+              <key>AbandonProcessGroup</key>
+              <true/>
+            </dict>
+            </plist>
+            """
+            try plist.write(toFile: plistPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: plistPath)
+        } catch {
+            try? FileManager.default.removeItem(at: ipcDir)
+            Kit.error("Failed to write lid-sleep daemon script/plist: \(error)")
+            return .failure(.watchdogFailed)
+        }
+
+        // Start opening rsp.fifo (O_RDONLY) asynchronously before bootstrapping the launchd job.
+        let rspOpenSem = DispatchSemaphore(value: 0)
+        var rspFd: Int32 = -1
+        DispatchQueue.global(qos: .userInitiated).async {
+            rspFd = Darwin.open(rspFifo, O_RDONLY)
+            rspOpenSem.signal()
+        }
+
+        let submit = Process()
+        submit.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        submit.arguments = ["bootstrap", domainTarget, plistPath]
+        submit.standardInput = FileHandle.nullDevice
+        submit.standardOutput = FileHandle.nullDevice
+        submit.standardError = FileHandle.nullDevice
+        let submitDone = DispatchSemaphore(value: 0)
+        submit.terminationHandler = { _ in submitDone.signal() }
+
+        do {
+            try submit.run()
+        } catch {
+            let wake = Darwin.open(rspFifo, O_WRONLY | O_NONBLOCK)
+            if wake >= 0 { Darwin.close(wake) }
+            _ = rspOpenSem.wait(timeout: .now() + 0.5)
+            if rspFd >= 0 { Darwin.close(rspFd) }
+            try? FileManager.default.removeItem(at: ipcDir)
+            Kit.error("Failed to launchctl submit lid-sleep daemon: \(error)")
+            return .failure(.watchdogFailed)
+        }
+
+        if submitDone.wait(timeout: .now() + 3) == .timedOut || submit.terminationStatus != 0 {
+            if submit.isRunning { submit.terminate() }
+            let wake = Darwin.open(rspFifo, O_WRONLY | O_NONBLOCK)
+            if wake >= 0 { Darwin.close(wake) }
+            _ = rspOpenSem.wait(timeout: .now() + 0.5)
+            if rspFd >= 0 { Darwin.close(rspFd) }
+            Self.removeLaunchdJob(jobLabel)
+            try? FileManager.default.removeItem(at: ipcDir)
+            Kit.error("launchctl submit failed for lid-sleep daemon (status=\(submit.terminationStatus))")
+            return .failure(.watchdogFailed)
+        }
+
+        if rspOpenSem.wait(timeout: .now() + self.config.readyTimeoutSeconds) == .timedOut || rspFd < 0 {
+            let wake = Darwin.open(rspFifo, O_WRONLY | O_NONBLOCK)
+            if wake >= 0 { Darwin.close(wake) }
+            _ = rspOpenSem.wait(timeout: .now() + 0.5)
+            if rspFd >= 0 { Darwin.close(rspFd) }
+            Self.removeLaunchdJob(jobLabel)
+            try? FileManager.default.removeItem(at: ipcDir)
+            Kit.error("Timed out opening rsp.fifo for launchd lid-sleep daemon")
+            return .failure(.watchdogFailed)
+        }
+
+        let reader = PipeLineReader(fileHandle: FileHandle(fileDescriptor: rspFd, closeOnDealloc: true))
+        reader.start()
+
+        // Step 1: Wait for daemon to acquire cross-session mutex and reply LOCK_OK.
+        let lockLine = reader.readLine(timeout: self.config.readyTimeoutSeconds + self.config.lockWaitSeconds)
+        guard lockLine == "LOCK_OK" else {
+            Self.removeLaunchdJob(jobLabel)
+            Kit.error("launchd lid-sleep daemon did not acquire lock (reply='\(lockLine ?? "nil")')")
+            return .failure(.watchdogFailed)
+        }
+
+        // Step 2: Pair cmd.fifo (O_WRONLY) with daemon's `exec 3<"$CMD_FIFO"`.
+        let cmdOpenSem = DispatchSemaphore(value: 0)
+        var cmdFd: Int32 = -1
+        DispatchQueue.global(qos: .userInitiated).async {
+            cmdFd = Darwin.open(cmdFifo, O_WRONLY)
+            cmdOpenSem.signal()
+        }
+
+        if cmdOpenSem.wait(timeout: .now() + self.config.readyTimeoutSeconds) == .timedOut || cmdFd < 0 {
+            let wake = Darwin.open(cmdFifo, O_RDONLY | O_NONBLOCK)
+            if wake >= 0 { Darwin.close(wake) }
+            _ = cmdOpenSem.wait(timeout: .now() + 0.5)
+            if cmdFd >= 0 { Darwin.close(cmdFd) }
+            Self.removeLaunchdJob(jobLabel)
+            Kit.error("Timed out opening cmd.fifo for launchd lid-sleep daemon")
+            return .failure(.watchdogFailed)
+        }
+
+        _ = fcntl(cmdFd, F_SETNOSIGPIPE, 1)
+        let cmdHandle = FileHandle(fileDescriptor: cmdFd, closeOnDealloc: true)
+
+        // Step 3: Receive READY <pid>.
+        let readyLine = reader.readLine(timeout: self.config.readyTimeoutSeconds)
+        guard let readyLine, readyLine.hasPrefix("READY "),
+              let parsedPID = pid_t(readyLine.dropFirst("READY ".count)),
+              kill(parsedPID, 0) == 0 else {
+            try? cmdHandle.write(contentsOf: Data("STOP\n".utf8))
+            try? cmdHandle.close()
+            Self.removeLaunchdJob(jobLabel)
+            Kit.error("launchd lid-sleep daemon failed READY handshake (reply='\(readyLine ?? "nil")')")
+            return .failure(.watchdogFailed)
+        }
+
+        self.daemonProcess = nil
+        self.daemonPID = parsedPID
+        self.daemonJobLabel = jobLabel
+        self.daemonStdin = cmdHandle
+        self.daemonReader = reader
+        return .success(())
+    }
+
+    private func startWriterDaemonDirectLocked() -> Result<Void, LidSleepError> {
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", "-c", Self.watchdogScript]
+        process.environment = self.buildDaemonEnvironment()
+        process.standardInput = stdinPipe.fileHandleForReading
+        process.standardOutput = stdoutPipe.fileHandleForWriting
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            try? stdinPipe.fileHandleForReading.close()
+            try? stdinPipe.fileHandleForWriting.close()
+            try? stdoutPipe.fileHandleForReading.close()
+            try? stdoutPipe.fileHandleForWriting.close()
+            Kit.error("Failed to launch lid-sleep writer daemon: \(error)")
+            return .failure(.watchdogFailed)
+        }
+
+        // Close child-side ends in parent so EOF behaves deterministically.
+        try? stdinPipe.fileHandleForReading.close()
+        try? stdoutPipe.fileHandleForWriting.close()
+
+        // Avoid SIGPIPE crashing Stats if the daemon exits before a write.
+        _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+
+        let reader = PipeLineReader(fileHandle: stdoutPipe.fileHandleForReading)
+        reader.start()
+
+        let handshakeTimeout = self.config.readyTimeoutSeconds + self.config.lockWaitSeconds
+        let lockLine = reader.readLine(timeout: handshakeTimeout)
+        let readyLine: String?
+        if lockLine == "LOCK_OK" {
+            readyLine = reader.readLine(timeout: self.config.readyTimeoutSeconds)
+        } else {
+            readyLine = lockLine
+        }
+        guard let readyLine, readyLine.hasPrefix("READY"), process.isRunning else {
+            try? stdinPipe.fileHandleForWriting.write(contentsOf: Data("STOP\n".utf8))
+            try? stdinPipe.fileHandleForWriting.close()
+            if process.isRunning {
+                process.terminate()
+            }
+            Kit.error("Lid-sleep writer daemon failed READY handshake (reply='\(readyLine ?? "nil")', running=\(process.isRunning))")
+            return .failure(.watchdogFailed)
+        }
+
+        self.daemonProcess = process
+        self.daemonPID = process.processIdentifier
+        self.daemonJobLabel = nil
+        self.daemonStdin = stdinPipe.fileHandleForWriting
+        self.daemonReader = reader
+        return .success(())
+    }
+
+    private static func removeLaunchdJob(_ label: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = ["bootout", "gui/\(getuid())/\(label)"]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+    }
+
+    /// Removes only already-exited (`-` PID) historical guard jobs from `launchctl list`.
+    private static func pruneExitedGuardJobs() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = ["list"]
+        let outPipe = Pipe()
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = outPipe
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            return
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        for line in text.split(separator: "\n") {
+            let cols = line.split(separator: "\t")
+            if cols.count >= 3, cols[0] == "-", cols[2].hasPrefix("eu.exelban.Stats.lidSleepGuard.") {
+                Self.removeLaunchdJob(String(cols[2]))
+            }
+        }
+    }
+
+    func daemonEnable(hasExternalDisplay: Bool) -> Result<Void, LidSleepError> {
+        let timeout = self.config.commandTimeoutSeconds * 2 + self.config.probeTimeoutSeconds * 5 + self.config.sleepTimeoutSeconds + 2
+        return self.sendCommand("ENABLE \(hasExternalDisplay ? 1 : 0)", timeout: timeout)
+    }
+
+    func daemonAdopt(hasExternalDisplay: Bool) -> Result<Void, LidSleepError> {
+        let timeout = self.config.probeTimeoutSeconds * 3 + 2
+        return self.sendCommand("ADOPT \(hasExternalDisplay ? 1 : 0)", timeout: timeout)
+    }
+
+    func daemonHeartbeat(hasExternalDisplay: Bool) -> Result<Void, LidSleepError> {
+        // Cover worst-case battery transition path inside BEAT (probes + restore + sleepnow).
+        let timeout = self.config.commandTimeoutSeconds + self.config.probeTimeoutSeconds * 5 + self.config.sleepTimeoutSeconds + 2
+        return self.sendCommand("BEAT \(hasExternalDisplay ? 1 : 0)", timeout: timeout)
+    }
+
+    func daemonDisable(triggerSleepIfLidClosed: Bool, hasExternalDisplay: Bool) -> Result<Void, LidSleepError> {
+        let timeout = self.config.commandTimeoutSeconds + self.config.probeTimeoutSeconds * 5 + self.config.sleepTimeoutSeconds + 2
+        return self.sendCommand("DISABLE \(triggerSleepIfLidClosed ? 1 : 0) \(hasExternalDisplay ? 1 : 0)", timeout: timeout)
+    }
+
+    func stopWriterDaemonGracefully() {
+        self.ipcLock.lock()
+        guard self.isDaemonAliveLocked(), let stdin = self.daemonStdin, let reader = self.daemonReader else {
+            self.clearDeadDaemonHandlesLocked()
+            self.ipcLock.unlock()
+            return
+        }
+        let process = self.daemonProcess
+        let pid = self.daemonPID
+        let jobLabel = self.daemonJobLabel
+
+        // Send sequenced STOP and wait specifically for the matching RSP <seq> OK STOPPED.
+        let seq = self.nextSeq
+        self.nextSeq &+= 1
+        let expectedPrefix = "RSP \(seq) "
+        var stopConfirmed = false
+        if (try? stdin.write(contentsOf: Data("REQ \(seq) STOP\n".utf8))) != nil {
+            let deadline = Date().addingTimeInterval(2.0)
+            while true {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                guard let line = reader.readLine(timeout: remaining) else { break }
+                if line.hasPrefix(expectedPrefix) {
+                    let payload = String(line.dropFirst(expectedPrefix.count))
+                    stopConfirmed = (payload == "OK STOPPED")
+                    break
+                }
+            }
+        }
+
+        if stopConfirmed {
+            self.daemonProcess = nil
+            self.daemonPID = nil
+            self.daemonJobLabel = nil
+            self.daemonStdin = nil
+            self.daemonReader = nil
+            self.ipcLock.unlock()
+
+            try? stdin.close()
+
+            if let process, process.isRunning {
+                let done = DispatchSemaphore(value: 0)
+                process.terminationHandler = { _ in done.signal() }
+                if process.isRunning {
+                    _ = done.wait(timeout: .now() + 1)
+                }
+            } else if let pid {
+                let waitUntil = Date().addingTimeInterval(1.0)
+                while kill(pid, 0) == 0 && Date() < waitUntil {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+            }
+            if let jobLabel {
+                Self.removeLaunchdJob(jobLabel)
+            }
             return
         }
 
-        let result = IOPMAssertionRelease(self.assertionID)
+        // Daemon refused STOP (still armed/restoring) or timed out: do NOT send SIGTERM.
+        self.clearDeadDaemonHandlesLocked()
+        self.ipcLock.unlock()
+    }
+
+    private func sendCommand(_ command: String, timeout: TimeInterval) -> Result<Void, LidSleepError> {
+        self.ipcLock.lock()
+        defer { self.ipcLock.unlock() }
+
+        guard self.isDaemonAliveLocked(), let stdin = self.daemonStdin, let reader = self.daemonReader else {
+            self.clearDeadDaemonHandlesLocked()
+            return .failure(.watchdogFailed)
+        }
+
+        let seq = self.nextSeq
+        self.nextSeq &+= 1
+        do {
+            try stdin.write(contentsOf: Data("REQ \(seq) \(command)\n".utf8))
+        } catch {
+            self.clearDeadDaemonHandlesLocked()
+            return .failure(.watchdogFailed)
+        }
+
+        let expectedPrefix = "RSP \(seq) "
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                if !self.isDaemonAliveLocked() {
+                    self.clearDeadDaemonHandlesLocked()
+                }
+                return .failure(.watchdogFailed)
+            }
+            guard let line = reader.readLine(timeout: remaining) else {
+                if !self.isDaemonAliveLocked() {
+                    self.clearDeadDaemonHandlesLocked()
+                }
+                return .failure(.watchdogFailed)
+            }
+            if line.hasPrefix(expectedPrefix) {
+                let payload = String(line.dropFirst(expectedPrefix.count))
+                return Self.parseDaemonReply(payload)
+            }
+            // Discard stale response belonging to an earlier sequence number.
+        }
+    }
+
+    internal static func parseDaemonReply(_ reply: String) -> Result<Void, LidSleepError> {
+        if reply.hasPrefix("OK") {
+            return .success(())
+        }
+        let parts = reply.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2, parts[0] == "ERR" else {
+            return .failure(.watchdogFailed)
+        }
+        let code = String(parts[1])
+        let numericCode: Int32 = parts.count >= 3 ? (Int32(parts[2]) ?? -1) : -1
+        switch code {
+        case "AUTH", "RESTORE_AUTH":
+            return .failure(.authorizationRequired)
+        case "NOT_AC":
+            return .failure(.externalPowerRequired)
+        case "VERIFY", "RESTORE_VERIFY", "KERNEL_RESET":
+            return .failure(.verificationFailed)
+        case "SLEEPNOW":
+            return .failure(.sleepNowFailed(numericCode))
+        case "CMD", "RESTORE_CMD":
+            return .failure(.commandFailed(numericCode))
+        case "RESTORE_PENDING", "DIRTY_ENABLE", "NOT_ARMED", "LOCK_BUSY", "BUSY_ARMED":
+            return .failure(.watchdogFailed)
+        default:
+            return .failure(.watchdogFailed)
+        }
+    }
+
+    private func clearDeadDaemonHandlesLocked() {
+        let alive: Bool
+        if let process = self.daemonProcess {
+            alive = process.isRunning
+        } else if let pid = self.daemonPID {
+            alive = (kill(pid, 0) == 0)
+        } else {
+            alive = false
+        }
+        if !alive {
+            if let jobLabel = self.daemonJobLabel {
+                Self.removeLaunchdJob(jobLabel)
+                self.daemonJobLabel = nil
+            }
+            self.daemonProcess = nil
+            self.daemonPID = nil
+            if let stdin = self.daemonStdin {
+                try? stdin.close()
+                self.daemonStdin = nil
+            }
+            self.daemonReader = nil
+        }
+    }
+
+    private func readRootDomainBool(key: String) -> Bool? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let unmanaged = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0) else {
+            return nil
+        }
+        let value = unmanaged.takeRetainedValue()
+        if let boolValue = value as? Bool { return boolValue }
+        if let number = value as? NSNumber { return number.boolValue }
+        return nil
+    }
+
+    deinit {
+        // If stopWriterDaemonGracefully() was NOT called, only close stdin/cmd.fifo so the
+        // daemon immediately observes EOF and runs its autonomous bounded-backoff recovery loop.
+        // Do NOT remove the launchd job or terminate the daemon here.
+        if let stdin = self.daemonStdin {
+            try? stdin.close()
+            self.daemonStdin = nil
+        }
+        self.daemonReader = nil
+        self.daemonProcess = nil
+        self.daemonPID = nil
+        self.daemonJobLabel = nil
+    }
+
+    internal static let watchdogScript = #"""
+set -u
+zmodload zsh/zselect
+zmodload zsh/datetime
+
+SUDO_BIN="${STATS_SUDO_BIN:-/usr/bin/sudo}"
+PMSET_BIN="${STATS_PMSET_BIN:-/usr/bin/pmset}"
+IOREG_BIN="${STATS_IOREG_BIN:-/usr/sbin/ioreg}"
+LOCK_DIR="${STATS_WATCHDOG_LOCK_DIR:-/tmp/stats-lid-sleep-writer.$(/usr/bin/id -u).lock}"
+IPC_DIR="${STATS_IPC_DIR:-}"
+CMD_FIFO="${STATS_CMD_FIFO:-}"
+RSP_FIFO="${STATS_RSP_FIFO:-}"
+PARENT_PID="${STATS_PARENT_PID:-}"
+CHECK_INTERVAL_CS="${STATS_WATCHDOG_CHECK_CS:-200}"
+typeset -F LEASE_SECONDS="${STATS_WATCHDOG_LEASE_SECONDS:-15}"
+typeset -F RETRY_INTERVAL="${STATS_WATCHDOG_RETRY_INTERVAL:-1}"
+typeset -F MAX_RETRY_INTERVAL="${STATS_WATCHDOG_MAX_RETRY_INTERVAL:-10}"
+typeset -F CMD_TIMEOUT="${STATS_WATCHDOG_CMD_TIMEOUT:-3}"
+typeset -F PROBE_TIMEOUT="${STATS_WATCHDOG_PROBE_TIMEOUT:-2}"
+typeset -F SLEEP_TIMEOUT="${STATS_WATCHDOG_SLEEP_TIMEOUT:-5}"
+typeset -F LOCK_WAIT="${STATS_WATCHDOG_LOCK_WAIT:-1.5}"
+
+trap '' HUP PIPE
+
+# Open response channel (fd 4) first so parent open(rsp.fifo, O_RDONLY) pairs immediately.
+if [[ -n "$RSP_FIFO" ]]; then
+  exec 4>"$RSP_FIFO"
+else
+  exec 4>&1
+fi
+
+TMPD="$(/usr/bin/mktemp -d /tmp/stats-lid-sleep-daemon.XXXXXX)"
+lock_acquired=0
+
+cleanup() {
+  if (( lock_acquired == 1 )); then
+    local holder=""
+    holder="$(/bin/cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ "$holder" == "$$" ]]; then
+      /bin/rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+  fi
+  /bin/rm -rf "$TMPD" 2>/dev/null || true
+  if [[ -n "$IPC_DIR" ]]; then
+    /bin/rm -rf "$IPC_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+proc_start_token() {
+  local p="$1"
+  /bin/ps -o lstart= -p "$p" 2>/dev/null | /usr/bin/tr -s ' ' | /usr/bin/sed 's/^ *//; s/ *$//' || true
+}
+
+is_lock_holder_alive() {
+  local old_pid="$1"
+  [[ -n "$old_pid" ]] || return 1
+  /bin/kill -0 "$old_pid" 2>/dev/null || return 1
+  local saved_token=""
+  saved_token="$(/bin/cat "$LOCK_DIR/token" 2>/dev/null || true)"
+  if [[ -n "$saved_token" ]]; then
+    local cur_token=""
+    cur_token="$(proc_start_token "$old_pid")"
+    [[ -n "$cur_token" && "$cur_token" == "$saved_token" ]] || return 1
+  fi
+  return 0
+}
+
+acquire_lock() {
+  typeset -F wait_limit=$(( EPOCHREALTIME + LOCK_WAIT ))
+  while true; do
+    if /bin/mkdir "$LOCK_DIR" 2>/dev/null; then
+      print -r -- "$$" > "$LOCK_DIR/pid"
+      print -r -- "$(proc_start_token "$$")" > "$LOCK_DIR/token"
+      lock_acquired=1
+      return 0
+    fi
+    local old_pid=""
+    old_pid="$(/bin/cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ -n "$old_pid" ]] && ! is_lock_holder_alive "$old_pid"; then
+      /bin/rm -rf "$LOCK_DIR" 2>/dev/null || true
+      continue
+    fi
+    if (( EPOCHREALTIME >= wait_limit )); then
+      if [[ -z "$old_pid" ]]; then
+        /bin/rm -rf "$LOCK_DIR" 2>/dev/null || true
+        if /bin/mkdir "$LOCK_DIR" 2>/dev/null; then
+          print -r -- "$$" > "$LOCK_DIR/pid"
+          print -r -- "$(proc_start_token "$$")" > "$LOCK_DIR/token"
+          lock_acquired=1
+          return 0
+        fi
+      fi
+      return 1
+    fi
+    zselect -t 5 || true
+  done
+}
+
+if ! acquire_lock; then
+  print -u 4 -r -- "ERR LOCK_BUSY" || true
+  exit 1
+fi
+
+PARENT_TOKEN=""
+if [[ -n "$PARENT_PID" ]]; then
+  PARENT_TOKEN="$(proc_start_token "$PARENT_PID")"
+fi
+
+is_parent_alive() {
+  [[ -n "$PARENT_PID" ]] || return 0
+  /bin/kill -0 "$PARENT_PID" 2>/dev/null || return 1
+  if [[ -n "$PARENT_TOKEN" ]]; then
+    local cur=""
+    cur="$(proc_start_token "$PARENT_PID")"
+    [[ -n "$cur" && "$cur" == "$PARENT_TOKEN" ]] || return 1
+  fi
+  return 0
+}
+
+print -u 4 -r -- "LOCK_OK" || true
+
+if [[ -n "$CMD_FIFO" ]]; then
+  exec 3<"$CMD_FIFO"
+else
+  exec 3<&0
+fi
+
+armed=0
+inflight_write=0
+abort_active_write=0
+active_child_pid=""
+restore_needed=0
+parent_eof=0
+pending_sleep=0
+sleep_triggered=0
+ext_display=0
+non_ac_streak=0
+typeset -F deadline=0
+typeset -F backoff=$RETRY_INTERVAL
+last_restore_err="RESTORE_VERIFY"
+last_sleep_err_rc=0
+
+# Terminates and reaps an entire process group (-pgid) so no orphan descendant
+# (e.g. a pmset child under a non-exec fork/wait launcher) can survive and commit
+# a late write after restore, STOP, or lock release.
+terminate_process_group() {
+  local pgid="$1"
+  /bin/kill -TERM -"$pgid" 2>/dev/null || true
+  /bin/kill -TERM "$pgid" 2>/dev/null || true
+  zselect -t 15 || true
+  if /bin/kill -0 -"$pgid" 2>/dev/null || /bin/kill -0 "$pgid" 2>/dev/null; then
+    /bin/kill -KILL -"$pgid" 2>/dev/null || true
+    /bin/kill -KILL "$pgid" 2>/dev/null || true
+  fi
+  wait "$pgid" 2>/dev/null || true
+  typeset -F reap_limit=$(( EPOCHREALTIME + 3.0 ))
+  while /bin/kill -0 -"$pgid" 2>/dev/null; do
+    /bin/kill -KILL -"$pgid" 2>/dev/null || true
+    if (( EPOCHREALTIME >= reap_limit )); then
+      break
+    fi
+    zselect -t 5 || true
+  done
+}
+
+# Bounded subprocess execution in a dedicated process group (setpgrp(0, 0) + exec):
+# guarantees termination (TERM -> KILL) and full process-group reaping before
+# returning so no stale child or descendant write can commit out of order later.
+# When abort_active_write=1 (set only on SIGTERM/INT during inflight ENABLE write),
+# immediately terminates and reaps the full in-flight process group and returns 130.
+run_bounded() {
+  local timeout_sec="$1"
+  local out_file="$2"
+  shift 2
+  : > "$out_file"
+  /usr/bin/perl -e 'setpgrp(0, 0) or die $!; exec @ARGV or die $!' -- "$@" >"$out_file" 2>&1 &
+  local pid=$!
+  active_child_pid="$pid"
+  typeset -F limit=$(( EPOCHREALTIME + timeout_sec ))
+  while /bin/kill -0 "$pid" 2>/dev/null || /bin/kill -0 -"$pid" 2>/dev/null; do
+    if (( abort_active_write == 1 )); then
+      terminate_process_group "$pid"
+      active_child_pid=""
+      abort_active_write=0
+      return 130
+    fi
+    if (( EPOCHREALTIME >= limit )); then
+      terminate_process_group "$pid"
+      active_child_pid=""
+      return 124
+    fi
+    zselect -t 5 || true
+  done
+  wait "$pid"
+  local rc=$?
+  if /bin/kill -0 -"$pid" 2>/dev/null; then
+    terminate_process_group "$pid"
+  fi
+  active_child_pid=""
+  abort_active_write=0
+  return $rc
+}
+
+# Tri-state power probe: prints "ac", "battery", or "unknown".
+probe_power_state() {
+  local out_file="$TMPD/batt.out"
+  if ! run_bounded "$PROBE_TIMEOUT" "$out_file" "$PMSET_BIN" -g batt; then
+    print -r -- "unknown"
+    return
+  fi
+  local first_line=""
+  first_line="$(/usr/bin/head -n 1 "$out_file" 2>/dev/null || true)"
+  if [[ "$first_line" == *"AC Power"* ]]; then
+    print -r -- "ac"
+  elif [[ "$first_line" == *"Battery Power"* ]]; then
+    print -r -- "battery"
+  else
+    print -r -- "unknown"
+  fi
+}
+
+# Tri-state kernel SleepDisabled probe: prints "yes", "no", or "unknown".
+probe_sleep_disabled_state() {
+  local out_file="$TMPD/ioreg_sd.out"
+  if run_bounded "$PROBE_TIMEOUT" "$out_file" "$IOREG_BIN" -r -k SleepDisabled -d 1; then
+    local text="$(/bin/cat "$out_file" 2>/dev/null || true)"
+    if [[ "$text" == *'"SleepDisabled" = No'* ]]; then
+      print -r -- "no"
+      return
+    fi
+    if [[ "$text" == *'"SleepDisabled" = Yes'* ]]; then
+      print -r -- "yes"
+      return
+    fi
+  fi
+  local pm_file="$TMPD/pmset_g.out"
+  if run_bounded "$PROBE_TIMEOUT" "$pm_file" "$PMSET_BIN" -g; then
+    local val="$(/usr/bin/awk '/SleepDisabled/{print $2; exit}' "$pm_file" 2>/dev/null || true)"
+    if [[ "$val" == "0" ]]; then
+      print -r -- "no"
+      return
+    fi
+    if [[ "$val" == "1" ]]; then
+      print -r -- "yes"
+      return
+    fi
+  fi
+  print -r -- "unknown"
+}
+
+is_lid_closed() {
+  local out_file="$TMPD/ioreg_lid.out"
+  if ! run_bounded "$PROBE_TIMEOUT" "$out_file" "$IOREG_BIN" -r -k AppleClamshellState -d 1; then
+    return 1
+  fi
+  local text="$(/bin/cat "$out_file" 2>/dev/null || true)"
+  [[ "$text" == *'"AppleClamshellState" = Yes'* ]]
+}
+
+classify_pmset_error() {
+  local rc="$1"
+  local err_file="$2"
+  local lower="$(/usr/bin/tr '[:upper:]' '[:lower:]' < "$err_file" 2>/dev/null || true)"
+  if [[ "$lower" == *"password"* || "$lower" == *"not allowed"* || "$lower" == *"sudoers"* || "$lower" == *"terminal is required"* ]]; then
+    print -r -- "AUTH"
+  else
+    print -r -- "CMD $rc"
+  fi
+}
+
+attempt_single_restore() {
+  inflight_write=0
+  abort_active_write=0
+  local out_file="$TMPD/pmset_off.out"
+  run_bounded "$CMD_TIMEOUT" "$out_file" "$SUDO_BIN" -n "$PMSET_BIN" -a disablesleep 0
+  local rc=$?
+  local sd="$(probe_sleep_disabled_state)"
+  if [[ "$sd" == "no" ]]; then
+    armed=0
+    restore_needed=0
+    backoff=$RETRY_INTERVAL
+    last_restore_err=""
+    if (( pending_sleep == 1 && sleep_triggered == 0 )); then
+      local pwr="$(probe_power_state)"
+      # Only force immediate sleep when explicitly confirmed on Battery Power + lid closed + no external display.
+      if [[ "$pwr" == "battery" ]] && is_lid_closed && (( ext_display == 0 )); then
+        sleep_triggered=1
+        pending_sleep=0
+        last_sleep_err_rc=0
+        local sleep_out="$TMPD/sleepnow.out"
+        run_bounded "$SLEEP_TIMEOUT" "$sleep_out" "$PMSET_BIN" sleepnow
+        local sleep_rc=$?
+        if (( sleep_rc != 0 )); then
+          last_sleep_err_rc=$sleep_rc
+        fi
+      else
+        pending_sleep=0
+      fi
+    else
+      pending_sleep=0
+    fi
+    return 0
+  fi
+
+  armed=1
+  restore_needed=1
+  if (( rc != 0 )); then
+    local cls="$(classify_pmset_error "$rc" "$out_file")"
+    if [[ "$cls" == "AUTH" ]]; then
+      last_restore_err="RESTORE_AUTH"
+    else
+      last_restore_err="RESTORE_$cls"
+    fi
+  else
+    last_restore_err="RESTORE_VERIFY"
+  fi
+  return 1
+}
+
+handle_signal() {
+  if (( armed == 0 && restore_needed == 0 && inflight_write == 0 )); then
+    exit 0
+  fi
+  parent_eof=1
+  restore_needed=1
+  pending_sleep=1
+  if (( inflight_write == 1 )); then
+    abort_active_write=1
+    if [[ -n "$active_child_pid" ]]; then
+      /bin/kill -TERM -"$active_child_pid" 2>/dev/null || true
+      /bin/kill -TERM "$active_child_pid" 2>/dev/null || true
+    fi
+  fi
+}
+trap 'handle_signal' TERM INT
+
+send_reply() {
+  local seq="$1"
+  shift
+  if (( parent_eof == 1 )); then
+    return 0
+  fi
+  if [[ -n "$seq" ]]; then
+    print -u 4 -r -- "RSP $seq $*" 2>/dev/null || true
+  else
+    print -u 4 -r -- "$*" 2>/dev/null || true
+  fi
+}
+
+handle_line() {
+  local raw="$1"
+  local seq=""
+  local line="$raw"
+  if [[ "$raw" == REQ\ * ]]; then
+    local without_req="${raw#REQ }"
+    seq="${without_req%% *}"
+    line="${without_req#* }"
+  fi
+
+  case "$line" in
+    STOP)
+      if (( armed == 0 && restore_needed == 0 && inflight_write == 0 )); then
+        trap - TERM INT
+        send_reply "$seq" "OK STOPPED"
+        exit 0
+      fi
+      if attempt_single_restore; then
+        trap - TERM INT
+        send_reply "$seq" "OK STOPPED"
+        exit 0
+      fi
+      send_reply "$seq" "ERR BUSY_ARMED"
+      ;;
+
+    ENABLE\ *)
+      local req_ext="${line#ENABLE }"
+      if (( restore_needed == 1 )); then
+        send_reply "$seq" "ERR RESTORE_PENDING"
+        return
+      fi
+      local pwr="$(probe_power_state)"
+      if [[ "$pwr" != "ac" ]]; then
+        send_reply "$seq" "ERR NOT_AC"
+        return
+      fi
+
+      # Mark inflight BEFORE spawning write-1 so any SIGTERM during write or verification
+      # kills/reaps the child and rolls back under the same writer lock instead of exiting early.
+      inflight_write=1
+      abort_active_write=0
+      local out_file="$TMPD/pmset_on.out"
+      run_bounded "$CMD_TIMEOUT" "$out_file" "$SUDO_BIN" -n "$PMSET_BIN" -a disablesleep 1
+      local rc=$?
+
+      if (( restore_needed == 1 )); then
+        # Interrupted by SIGTERM/INT during write-1: child has already been reaped; restore now.
+        inflight_write=0
+        pending_sleep=1
+        attempt_single_restore || true
+        send_reply "$seq" "ERR CMD 130"
+        return
+      fi
+
+      if (( rc != 0 )); then
+        inflight_write=0
+        local sd_after_err="$(probe_sleep_disabled_state)"
+        if [[ "$sd_after_err" == "no" ]]; then
+          armed=0
+          local cls="$(classify_pmset_error "$rc" "$out_file")"
+          send_reply "$seq" "ERR $cls"
+          return
+        fi
+        pending_sleep=0
+        if attempt_single_restore; then
+          local cls="$(classify_pmset_error "$rc" "$out_file")"
+          send_reply "$seq" "ERR $cls"
+        else
+          send_reply "$seq" "ERR DIRTY_ENABLE"
+        fi
+        return
+      fi
+
+      local sd="$(probe_sleep_disabled_state)"
+      local pwr_after="$(probe_power_state)"
+      if (( restore_needed == 1 )); then
+        inflight_write=0
+        pending_sleep=1
+        attempt_single_restore || true
+        send_reply "$seq" "ERR CMD 130"
+        return
+      fi
+
+      if [[ "$sd" != "yes" || "$pwr_after" != "ac" ]]; then
+        inflight_write=0
+        pending_sleep=0
+        if [[ "$pwr_after" == "battery" ]]; then
+          pending_sleep=1
+        fi
+        attempt_single_restore || true
+        if [[ "$pwr_after" != "ac" ]]; then
+          send_reply "$seq" "ERR NOT_AC"
+        else
+          send_reply "$seq" "ERR VERIFY"
+        fi
+        return
+      fi
+
+      armed=1
+      inflight_write=0
+      restore_needed=0
+      pending_sleep=0
+      sleep_triggered=0
+      last_sleep_err_rc=0
+      ext_display="$req_ext"
+      non_ac_streak=0
+      backoff=$RETRY_INTERVAL
+      deadline=$(( EPOCHREALTIME + LEASE_SECONDS ))
+      send_reply "$seq" "OK ENABLED"
+      ;;
+
+    ADOPT\ *)
+      local req_ext="${line#ADOPT }"
+      if (( restore_needed == 1 )); then
+        send_reply "$seq" "ERR RESTORE_PENDING"
+        return
+      fi
+      local pwr="$(probe_power_state)"
+      if [[ "$pwr" != "ac" ]]; then
+        send_reply "$seq" "ERR NOT_AC"
+        return
+      fi
+      local sd="$(probe_sleep_disabled_state)"
+      if [[ "$sd" != "yes" ]]; then
+        send_reply "$seq" "ERR VERIFY"
+        return
+      fi
+      armed=1
+      inflight_write=0
+      restore_needed=0
+      pending_sleep=0
+      sleep_triggered=0
+      last_sleep_err_rc=0
+      ext_display="$req_ext"
+      non_ac_streak=0
+      backoff=$RETRY_INTERVAL
+      deadline=$(( EPOCHREALTIME + LEASE_SECONDS ))
+      send_reply "$seq" "OK ADOPTED"
+      ;;
+
+    BEAT\ *)
+      local req_ext="${line#BEAT }"
+      ext_display="$req_ext"
+      if (( restore_needed == 1 )); then
+        send_reply "$seq" "ERR RESTORE_PENDING"
+        return
+      fi
+      if (( armed == 0 )); then
+        send_reply "$seq" "ERR NOT_ARMED"
+        return
+      fi
+      local pwr="$(probe_power_state)"
+      if [[ "$pwr" == "battery" ]]; then
+        pending_sleep=1
+        if attempt_single_restore; then
+          if (( last_sleep_err_rc != 0 )); then
+            send_reply "$seq" "ERR SLEEPNOW $last_sleep_err_rc"
+          else
+            send_reply "$seq" "ERR NOT_AC"
+          fi
+        else
+          send_reply "$seq" "ERR $last_restore_err"
+        fi
+        return
+      elif [[ "$pwr" != "ac" ]]; then
+        non_ac_streak=$(( non_ac_streak + 1 ))
+        if (( non_ac_streak >= 2 )); then
+          pending_sleep=0
+          if attempt_single_restore; then
+            send_reply "$seq" "ERR NOT_AC"
+          else
+            send_reply "$seq" "ERR $last_restore_err"
+          fi
+          return
+        fi
+        send_reply "$seq" "ERR VERIFY"
+        return
+      fi
+      non_ac_streak=0
+      local sd="$(probe_sleep_disabled_state)"
+      if [[ "$sd" == "yes" ]]; then
+        deadline=$(( EPOCHREALTIME + LEASE_SECONDS ))
+        send_reply "$seq" "OK BEAT"
+      elif [[ "$sd" == "no" ]]; then
+        armed=0
+        send_reply "$seq" "ERR KERNEL_RESET"
+      else
+        send_reply "$seq" "ERR VERIFY"
+      fi
+      ;;
+
+    DISABLE\ *)
+      local rest="${line#DISABLE }"
+      local req_sleep="${rest%% *}"
+      local req_ext="${rest#* }"
+      ext_display="$req_ext"
+      if [[ "$req_sleep" == "1" ]]; then
+        pending_sleep=1
+      fi
+      if attempt_single_restore; then
+        if (( last_sleep_err_rc != 0 )); then
+          send_reply "$seq" "ERR SLEEPNOW $last_sleep_err_rc"
+        else
+          send_reply "$seq" "OK DISABLED"
+        fi
+      else
+        send_reply "$seq" "ERR $last_restore_err"
+      fi
+      ;;
+  esac
+}
+
+print -u 4 -r -- "READY $$" || true
+
+while true; do
+  if (( restore_needed == 1 )); then
+    typeset -i wait_cs=$(( backoff * 100 ))
+    (( wait_cs < 5 )) && wait_cs=5
+
+    if (( parent_eof == 0 )); then
+      if zselect -t "$wait_cs" -r 3; then
+        if IFS= read -r -u 3 line; then
+          handle_line "$line"
+          continue
+        else
+          parent_eof=1
+        fi
+      fi
+    else
+      zselect -t "$wait_cs" || true
+    fi
+
+    if attempt_single_restore; then
+      if (( parent_eof == 1 )) || ! is_parent_alive; then
+        trap - TERM INT
+        exit 0
+      fi
+    else
+      typeset -F next_backoff=$(( backoff * 2 ))
+      if (( next_backoff > MAX_RETRY_INTERVAL )); then
+        backoff=$MAX_RETRY_INTERVAL
+      else
+        backoff=$next_backoff
+      fi
+    fi
+    continue
+  fi
+
+  if (( parent_eof == 1 )) || ! is_parent_alive; then
+    parent_eof=1
+    if (( armed == 1 || inflight_write == 1 )); then
+      restore_needed=1
+      pending_sleep=1
+      continue
+    fi
+    trap - TERM INT
+    exit 0
+  fi
+
+  if zselect -t "$CHECK_INTERVAL_CS" -r 3; then
+    if IFS= read -r -u 3 line; then
+      handle_line "$line"
+    else
+      parent_eof=1
+      if (( armed == 1 || inflight_write == 1 )); then
+        restore_needed=1
+        pending_sleep=1
+        if attempt_single_restore; then
+          trap - TERM INT
+          exit 0
+        fi
+      else
+        trap - TERM INT
+        exit 0
+      fi
+    fi
+  fi
+
+  if (( armed == 1 && restore_needed == 0 )); then
+    if (( EPOCHREALTIME >= deadline )); then
+      restore_needed=1
+      pending_sleep=1
+      attempt_single_restore || true
+      continue
+    fi
+
+    pwr="$(probe_power_state)"
+    if [[ "$pwr" == "battery" ]]; then
+      restore_needed=1
+      pending_sleep=1
+      attempt_single_restore || true
+    elif [[ "$pwr" == "ac" ]]; then
+      non_ac_streak=0
+    else
+      non_ac_streak=$(( non_ac_streak + 1 ))
+      if (( non_ac_streak >= 2 )); then
+        # Unknown power state: restore disablesleep=0 fail-safe, but NEVER force sleepnow.
+        restore_needed=1
+        pending_sleep=0
+        attempt_single_restore || true
+      fi
+    fi
+  fi
+done
+"""#
+}
+
+/// Manages true lid-closed sleep prevention on external power.
+///
+/// The controller delegates all `pmset` mutations and immediate clamshell sleep
+/// triggers to a single-writer lease daemon (`LidSleepBackend`) so writes are
+/// strictly serialized across crashes, timeouts, and sessions. It monitors power
+/// with both IOPS notifications and a periodic reconciliation/heartbeat timer,
+/// resolves any owned/stale/unknown state before preference evaluation, refuses
+/// to take over unless kernel `SleepDisabled` is explicitly `false`, and keeps
+/// error state + independent retries active until kernel read-back confirms `0`.
+internal final class LidSleepController {
+    private static let ownershipStoreKey = "LidSleepController_ownsSystemSleepDisable"
+
+    private let backend: LidSleepBackend
+    private let autoEnableProvider: () -> Bool
+    private let readOwned: () -> Bool
+    private let writeOwned: (Bool) -> Void
+    private let heartbeatInterval: TimeInterval
+    private let retryInterval: TimeInterval
+    private let undockGraceInterval: TimeInterval
+    private let undockGraceMaxChecks: Int
+    private let synchronousExecution: Bool
+
+    private let workQueue = DispatchQueue(label: "eu.exelban.Stats.lidSleep.work", qos: .userInitiated)
+    private let workQueueKey = DispatchSpecificKey<UInt8>()
+    private let stateLock = NSLock()
+
+    private var assertionID: IOPMAssertionID = 0
+    private var activityToken: NSObjectProtocol?
+    private var monitorTimer: DispatchSourceTimer?
+    private var retryTimer: DispatchSourceTimer?
+    private var undockGraceTimer: DispatchSourceTimer?
+    private var undockGraceRemaining = 0
+    private var source: CFRunLoopSource?
+    private var loop: CFRunLoop?
+    private var wakeObserver: NSObjectProtocol?
+    private var isMonitoring = false
+    private var syncCoalesced = false
+
+    // Manual off lasts only for the current AC session. Unplugging clears it
+    // so the next plug-in can auto-enable again.
+    private var userDisabledThisSession = false
+    // Latched when unowned activation hits authorizationRequired so the 4s timer
+    // does not spam sudo/auth logs; cleared on user toggle, preference change, or unplug/replug.
+    private var authFailureLatched = false
+    private var ownsSystemSleepDisable: Bool
+    private var pendingSleepIfLidClosed = false
+
+    private var _isEnabled = false
+    private var _isPendingRestore = false
+    private var _lastError: LidSleepError?
+
+    var isEnabled: Bool {
+        self.stateLock.lock()
+        defer { self.stateLock.unlock() }
+        return self._isEnabled
+    }
+
+    var isPendingRestore: Bool {
+        self.stateLock.lock()
+        defer { self.stateLock.unlock() }
+        return self._isPendingRestore
+    }
+
+    var lastError: LidSleepError? {
+        self.stateLock.lock()
+        defer { self.stateLock.unlock() }
+        return self._lastError
+    }
+
+    var onChange: (() -> Void)?
+
+    init(
+        backend: LidSleepBackend = SystemLidSleepBackend(),
+        autoEnableProvider: @escaping () -> Bool = {
+            Store.shared.bool(key: "CombinedModules_autoLidSleepOnExternalPower", defaultValue: true)
+        },
+        readOwned: @escaping () -> Bool = {
+            Store.shared.bool(key: LidSleepController.ownershipStoreKey, defaultValue: false)
+        },
+        writeOwned: @escaping (Bool) -> Void = { value in
+            Store.shared.set(key: LidSleepController.ownershipStoreKey, value: value)
+        },
+        heartbeatInterval: TimeInterval = 4,
+        retryInterval: TimeInterval = 2,
+        undockGraceInterval: TimeInterval = 2,
+        undockGraceMaxChecks: Int = 6,
+        synchronousExecution: Bool = false
+    ) {
+        self.backend = backend
+        self.autoEnableProvider = autoEnableProvider
+        self.readOwned = readOwned
+        self.writeOwned = writeOwned
+        self.heartbeatInterval = heartbeatInterval
+        self.retryInterval = retryInterval
+        self.undockGraceInterval = undockGraceInterval
+        self.undockGraceMaxChecks = undockGraceMaxChecks
+        self.synchronousExecution = synchronousExecution
+        self.ownsSystemSleepDisable = readOwned()
+        self.workQueue.setSpecific(key: self.workQueueKey, value: 1)
+    }
+
+    private var autoEnableOnExternalPower: Bool {
+        self.autoEnableProvider()
+    }
+
+    private func setEnabledState(_ value: Bool) {
+        self.stateLock.lock()
+        self._isEnabled = value
+        self.stateLock.unlock()
+    }
+
+    private func setPendingRestoreState(_ value: Bool) {
+        self.stateLock.lock()
+        self._isPendingRestore = value
+        self.stateLock.unlock()
+    }
+
+    private func setLastErrorState(_ value: LidSleepError?) {
+        self.stateLock.lock()
+        self._lastError = value
+        self.stateLock.unlock()
+    }
+
+    private func setOwned(_ owned: Bool) {
+        self.ownsSystemSleepDisable = owned
+        self.writeOwned(owned)
+    }
+
+    private func notifyChange() {
+        guard let handler = self.onChange else { return }
+        if self.synchronousExecution || Thread.isMainThread {
+            handler()
+        } else {
+            DispatchQueue.main.async {
+                handler()
+            }
+        }
+    }
+
+    private func performOnWorkQueue(_ block: @escaping () -> Void) {
+        if self.synchronousExecution || DispatchQueue.getSpecific(key: self.workQueueKey) != nil {
+            block()
+        } else {
+            self.workQueue.async(execute: block)
+        }
+    }
+
+    private func performSyncOnWorkQueue<T>(_ block: () -> T) -> T {
+        if self.synchronousExecution || DispatchQueue.getSpecific(key: self.workQueueKey) != nil {
+            return block()
+        }
+        return self.workQueue.sync(execute: block)
+    }
+
+    /// Waits for all queued async work to complete (useful in async tests).
+    internal func flushWorkQueue() {
+        if DispatchQueue.getSpecific(key: self.workQueueKey) != nil { return }
+        self.workQueue.sync {}
+    }
+
+    func startMonitoring() {
+        let alreadyMonitoring = self.performSyncOnWorkQueue { () -> Bool in
+            if self.isMonitoring { return true }
+            self.isMonitoring = true
+            self.startMonitorTimerLocked()
+            return false
+        }
+        if alreadyMonitoring {
+            self.syncWithPowerState()
+            return
+        }
+
+        let installObservers = { [weak self] in
+            guard let self else { return }
+            let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+            if let created = IOPSNotificationCreateRunLoopSource({ context in
+                guard let context else { return }
+                let controller = Unmanaged<LidSleepController>.fromOpaque(context).takeUnretainedValue()
+                controller.syncWithPowerState()
+            }, context) {
+                let source = created.takeRetainedValue()
+                self.source = source
+                self.loop = CFRunLoopGetMain()
+                CFRunLoopAddSource(self.loop, source, .commonModes)
+            }
+
+            self.wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.syncWithPowerState()
+            }
+        }
+
+        if Thread.isMainThread {
+            installObservers()
+        } else {
+            DispatchQueue.main.async(execute: installObservers)
+        }
+
+        self.syncWithPowerState()
+    }
+
+    func stopMonitoring() {
+        self.performSyncOnWorkQueue {
+            self.monitorTimer?.cancel()
+            self.monitorTimer = nil
+            self.isMonitoring = false
+        }
+
+        let removeObservers = { [weak self] in
+            guard let self else { return }
+            if let observer = self.wakeObserver {
+                NSWorkspace.shared.notificationCenter.removeObserver(observer)
+                self.wakeObserver = nil
+            }
+            if let runLoop = self.loop, let source = self.source {
+                CFRunLoopRemoveSource(runLoop, source, .commonModes)
+            }
+            self.source = nil
+            self.loop = nil
+        }
+
+        if Thread.isMainThread {
+            removeObservers()
+        } else {
+            DispatchQueue.main.sync(execute: removeObservers)
+        }
+    }
+
+    /// Re-evaluate sleep prevention from adapter state, kernel truth, ownership,
+    /// daemon liveness, and user preference. Runs on the serial background queue so
+    /// IPC never blocks the main UI thread.
+    func syncWithPowerState() {
+        if self.synchronousExecution || DispatchQueue.getSpecific(key: self.workQueueKey) != nil {
+            self.syncWithPowerStateLocked()
+            return
+        }
+        self.stateLock.lock()
+        if self.syncCoalesced {
+            self.stateLock.unlock()
+            return
+        }
+        self.syncCoalesced = true
+        self.stateLock.unlock()
+
+        self.workQueue.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.syncCoalesced = false
+            self.stateLock.unlock()
+            self.syncWithPowerStateLocked()
+        }
+    }
+
+    private func syncWithPowerStateLocked() {
+        let onPower = self.backend.externalPowerIsConnected()
+        if !onPower {
+            let shouldSleepOnRestore = self.isEnabled || self.pendingSleepIfLidClosed
+            self.userDisabledThisSession = false
+            self.authFailureLatched = false
+            if self.ownsSystemSleepDisable || self.isPendingRestore || self.isEnabled || self.assertionID != 0 || self.backend.isWriterDaemonRunning() {
+                self.deactivateLocked(triggerSleepIfLidClosed: shouldSleepOnRestore)
+            } else {
+                // Do not touch externally managed SleepDisabled state.
+                if let err = self.lastError,
+                   err == .externalPowerRequired || err == .externallyControlled || err == .verificationFailed || err == .authorizationRequired {
+                    self.setLastErrorState(nil)
+                }
+                self.setEnabledState(false)
+                self.endActivityIfHeld()
+            }
+            self.notifyChange()
+            return
+        }
+
+        // Back on AC power: cancel any post-undock delayed sleep window.
+        self.stopUndockGraceTimerLocked()
+
+        // Priority 1: complete any pending restore before doing anything else.
+        if self.isPendingRestore {
+            self.deactivateLocked(triggerSleepIfLidClosed: false)
+            self.notifyChange()
+            return
+        }
+
+        // Priority 2: reconcile any owned state (including prior-crash residue or active session)
+        // BEFORE evaluating auto-enable preference so an owned SleepDisabled=1 can never be
+        // silently orphaned without a live guard daemon.
+        if self.ownsSystemSleepDisable {
+            let kernelDisabled = self.backend.readSystemSleepDisabled()
+            switch kernelDisabled {
+            case .some(false):
+                self.releaseAssertionIfHeld()
+                self.endActivityIfHeld()
+                self.backend.stopWriterDaemonGracefully()
+                self.setOwned(false)
+                self.setEnabledState(false)
+                self.stopRetryTimerLocked()
+                if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched {
+                    _ = self.activateLocked()
+                }
+                self.notifyChange()
+                return
+
+            case .some(true):
+                if self.isEnabled {
+                    if self.renewOrAdoptActiveSessionLocked() {
+                        self.ensureAssertion()
+                        self.beginActivityIfNeeded()
+                        self.setLastErrorState(nil)
+                    } else {
+                        self.deactivateLocked(triggerSleepIfLidClosed: false)
+                        if self.lastError == nil {
+                            self.setLastErrorState(.watchdogFailed)
+                        }
+                    }
+                    self.notifyChange()
+                    return
+                } else {
+                    if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched {
+                        if self.renewOrAdoptActiveSessionLocked() {
+                            self.ensureAssertion()
+                            self.beginActivityIfNeeded()
+                            self.setEnabledState(true)
+                            self.setLastErrorState(nil)
+                        } else {
+                            self.deactivateLocked(triggerSleepIfLidClosed: false)
+                            if self.lastError == nil {
+                                self.setLastErrorState(.watchdogFailed)
+                            }
+                        }
+                    } else {
+                        self.deactivateLocked(triggerSleepIfLidClosed: false)
+                    }
+                    self.notifyChange()
+                    return
+                }
+
+            case .none:
+                // Kernel state unreadable while we own it: never drop management silently.
+                if self.isEnabled, self.renewOrAdoptActiveSessionLocked() {
+                    self.setLastErrorState(nil)
+                } else {
+                    self.deactivateLocked(triggerSleepIfLidClosed: false)
+                    if self.lastError == nil {
+                        self.setLastErrorState(.verificationFailed)
+                    }
+                }
+                self.notifyChange()
+                return
+            }
+        }
+
+        // Priority 3: not currently owned — clean any stray handles/assertions and evaluate auto-enable.
+        self.releaseAssertionIfHeld()
+        self.endActivityIfHeld()
+        if self.backend.isWriterDaemonRunning() {
+            self.backend.stopWriterDaemonGracefully()
+        }
+        self.setEnabledState(false)
+
+        if self.autoEnableOnExternalPower && !self.userDisabledThisSession && !self.authFailureLatched {
+            _ = self.activateLocked()
+        }
+        self.notifyChange()
+    }
+
+    func applyPreferenceChange() {
+        self.performOnWorkQueue { [weak self] in
+            guard let self else { return }
+            self.authFailureLatched = false
+            if self.autoEnableOnExternalPower {
+                self.userDisabledThisSession = false
+            }
+            self.syncWithPowerStateLocked()
+        }
+    }
+
+    /// Moon-button toggle for the current power session.
+    func userToggle() {
+        self.performOnWorkQueue { [weak self] in
+            guard let self else { return }
+            self.authFailureLatched = false
+            if self.isEnabled || self.isPendingRestore || self.ownsSystemSleepDisable {
+                self.userDisabledThisSession = true
+                self.deactivateLocked(triggerSleepIfLidClosed: false)
+            } else {
+                guard self.backend.externalPowerIsConnected() else {
+                    self.setLastErrorState(.externalPowerRequired)
+                    self.notifyChange()
+                    return
+                }
+                self.userDisabledThisSession = false
+                _ = self.activateLocked()
+            }
+            self.notifyChange()
+        }
+    }
+
+    @discardableResult
+    func enable() -> Bool {
+        self.performSyncOnWorkQueue {
+            self.authFailureLatched = false
+            guard self.backend.externalPowerIsConnected() else {
+                self.setLastErrorState(.externalPowerRequired)
+                self.notifyChange()
+                return false
+            }
+            self.userDisabledThisSession = false
+            let result = self.activateLocked()
+            self.notifyChange()
+            return result
+        }
+    }
+
+    func disable() {
+        self.performSyncOnWorkQueue {
+            self.stopUndockGraceTimerLocked()
+            self.deactivateLocked(triggerSleepIfLidClosed: false)
+            self.notifyChange()
+        }
+    }
+
+    func externalPowerIsConnected() -> Bool {
+        self.backend.externalPowerIsConnected()
+    }
+
+    @discardableResult
+    private func activateLocked() -> Bool {
+        guard self.backend.externalPowerIsConnected() else {
+            self.setLastErrorState(.externalPowerRequired)
+            return false
+        }
+
+        let currentKernelState = self.backend.readSystemSleepDisabled()
+
+        // Non-owned activation REQUIRES explicit confirmation that kernel SleepDisabled == false.
+        if !self.ownsSystemSleepDisable {
+            switch currentKernelState {
+            case .some(false):
+                break
+            case .some(true):
+                self.setEnabledState(false)
+                self.setLastErrorState(.externallyControlled)
+                return false
+            case .none:
+                self.setEnabledState(false)
+                self.setLastErrorState(.verificationFailed)
+                return false
+            }
+        } else if currentKernelState == .some(true) {
+            if self.renewOrAdoptActiveSessionLocked() {
+                self.ensureAssertion()
+                self.beginActivityIfNeeded()
+                self.setEnabledState(true)
+                self.setPendingRestoreState(false)
+                self.pendingSleepIfLidClosed = false
+                self.stopRetryTimerLocked()
+                self.setLastErrorState(nil)
+                return true
+            }
+            self.deactivateLocked(triggerSleepIfLidClosed: false)
+            if self.lastError == nil {
+                self.setLastErrorState(.watchdogFailed)
+            }
+            return false
+        }
+
+        // Step 1: Start and handshake with the single-writer daemon BEFORE any write.
+        if case .failure(let err) = self.backend.startWriterDaemon() {
+            if self.ownsSystemSleepDisable {
+                self.deactivateLocked(triggerSleepIfLidClosed: false)
+                if self.lastError == nil {
+                    self.setLastErrorState(err)
+                }
+            } else {
+                self.setEnabledState(false)
+                self.setLastErrorState(err)
+            }
+            error("Refusing to enable lid sleep prevention because writer daemon failed to start: \(err)")
+            return false
+        }
+
+        guard self.backend.externalPowerIsConnected(), self.backend.isWriterDaemonRunning() else {
+            self.backend.stopWriterDaemonGracefully()
+            self.setEnabledState(false)
+            self.setLastErrorState(self.backend.externalPowerIsConnected() ? .watchdogFailed : .externalPowerRequired)
+            return false
+        }
+
+        // Step 2: Persist ownership before requesting the daemon to write disablesleep 1.
+        self.setOwned(true)
+
+        let ext = self.backend.hasExternalDisplay()
+        switch self.backend.daemonEnable(hasExternalDisplay: ext) {
+        case .success:
+            break
+        case .failure(let err):
+            let postFailureKernel = self.backend.readSystemSleepDisabled()
+            if postFailureKernel == .some(false) {
+                self.releaseAssertionIfHeld()
+                self.endActivityIfHeld()
+                self.backend.stopWriterDaemonGracefully()
+                self.setOwned(false)
+                self.setEnabledState(false)
+                self.setPendingRestoreState(false)
+                self.setLastErrorState(err)
+                if err == .authorizationRequired {
+                    self.authFailureLatched = true
+                }
+            } else {
+                self.setLastErrorState(err)
+                self.deactivateLocked(triggerSleepIfLidClosed: !self.backend.externalPowerIsConnected())
+                if self.lastError == nil {
+                    self.setLastErrorState(err)
+                }
+            }
+            error("Failed to enable lid sleep prevention via writer daemon: \(err)")
+            return false
+        }
+
+        // Step 3: Verify kernel read-back, AC power, and daemon liveness.
+        let verifiedKernel = self.backend.readSystemSleepDisabled() == .some(true)
+        let stillOnPower = self.backend.externalPowerIsConnected()
+        let daemonAlive = self.backend.isWriterDaemonRunning()
+
+        guard verifiedKernel && stillOnPower && daemonAlive else {
+            let reason: LidSleepError
+            if !stillOnPower {
+                reason = .externalPowerRequired
+            } else if !verifiedKernel {
+                reason = .verificationFailed
+            } else {
+                reason = .watchdogFailed
+            }
+            self.deactivateLocked(triggerSleepIfLidClosed: !stillOnPower)
+            if self.lastError == nil {
+                self.setLastErrorState(reason)
+            }
+            return false
+        }
+
+        self.ensureAssertion()
+        self.beginActivityIfNeeded()
+        self.setEnabledState(true)
+        self.setPendingRestoreState(false)
+        self.pendingSleepIfLidClosed = false
+        self.authFailureLatched = false
+        self.stopRetryTimerLocked()
+        self.setLastErrorState(nil)
+        return true
+    }
+
+    private func renewOrAdoptActiveSessionLocked() -> Bool {
+        let ext = self.backend.hasExternalDisplay()
+        if self.backend.isWriterDaemonRunning() {
+            if case .success = self.backend.daemonHeartbeat(hasExternalDisplay: ext) {
+                return true
+            }
+            if self.backend.isWriterDaemonRunning(),
+               case .success = self.backend.daemonAdopt(hasExternalDisplay: ext) {
+                return true
+            }
+        }
+        guard case .success = self.backend.startWriterDaemon() else {
+            return false
+        }
+        if case .success = self.backend.daemonAdopt(hasExternalDisplay: ext) {
+            return true
+        }
+        return false
+    }
+
+    private func deactivateLocked(triggerSleepIfLidClosed: Bool) {
+        self.releaseAssertionIfHeld()
+        self.endActivityIfHeld()
+
+        guard self.ownsSystemSleepDisable else {
+            if self.backend.isWriterDaemonRunning() {
+                self.backend.stopWriterDaemonGracefully()
+            }
+            self.setEnabledState(false)
+            self.setPendingRestoreState(false)
+            self.pendingSleepIfLidClosed = false
+            self.stopRetryTimerLocked()
+            return
+        }
+
+        if triggerSleepIfLidClosed {
+            self.pendingSleepIfLidClosed = true
+        }
+
+        let extAtRestore = self.backend.hasExternalDisplay()
+
+        // Fast-check: if the daemon already restored and exited (e.g. autonomous battery restore),
+        // confirm kernel read-back is explicitly false before clearing ownership.
+        if !self.backend.isWriterDaemonRunning(), self.backend.readSystemSleepDisabled() == .some(false) {
+            let shouldWatchUndock = self.pendingSleepIfLidClosed && extAtRestore && !self.backend.externalPowerIsConnected() && self.backend.isLidClosed()
+            self.setOwned(false)
+            self.setEnabledState(false)
+            self.setPendingRestoreState(false)
+            self.pendingSleepIfLidClosed = false
+            self.stopRetryTimerLocked()
+            self.setLastErrorState(nil)
+            if shouldWatchUndock {
+                self.startUndockGraceTimerLocked()
+            }
+            return
+        }
+
+        var disableResult: Result<Void, LidSleepError>
+        if !self.backend.isWriterDaemonRunning() {
+            switch self.backend.startWriterDaemon() {
+            case .success:
+                disableResult = self.backend.daemonDisable(
+                    triggerSleepIfLidClosed: self.pendingSleepIfLidClosed,
+                    hasExternalDisplay: extAtRestore
+                )
+            case .failure(let startErr):
+                disableResult = .failure(startErr)
+            }
+        } else {
+            disableResult = self.backend.daemonDisable(
+                triggerSleepIfLidClosed: self.pendingSleepIfLidClosed,
+                hasExternalDisplay: extAtRestore
+            )
+        }
+
+        if case .failure(let err) = disableResult {
+            error("Failed to restore normal sleep via writer daemon: \(err)")
+        }
+
+        // Read back kernel truth. Require explicit confirmation that SleepDisabled == false.
+        let kernelDisabled = self.backend.readSystemSleepDisabled()
+        guard kernelDisabled == .some(false) else {
+            let failureError: LidSleepError
+            if case .failure(let err) = disableResult {
+                failureError = err
+            } else {
+                failureError = .verificationFailed
+            }
+            self.setEnabledState(kernelDisabled == .some(true))
+            self.setPendingRestoreState(true)
+            self.setLastErrorState(failureError)
+            self.startRetryTimerLocked()
+            return
+        }
+
+        // Kernel confirmed SleepDisabled == 0. Safe to stop daemon and clear ownership.
+        let shouldWatchUndock = self.pendingSleepIfLidClosed && extAtRestore && !self.backend.externalPowerIsConnected() && self.backend.isLidClosed()
+        self.backend.stopWriterDaemonGracefully()
+        self.setOwned(false)
+        self.setEnabledState(false)
+        self.setPendingRestoreState(false)
+        self.pendingSleepIfLidClosed = false
+        self.stopRetryTimerLocked()
+
+        if case .failure(let err) = disableResult, case .sleepNowFailed = err {
+            self.setLastErrorState(err)
+        } else {
+            self.setLastErrorState(nil)
+        }
+
+        // If unplugged while lid closed and an external display was still reported (e.g. dock
+        // unplug where power drops slightly before display teardown), re-check briefly so the
+        // Mac still enters sleep once the display detaches.
+        if shouldWatchUndock {
+            self.startUndockGraceTimerLocked()
+        }
+    }
+
+    private func startMonitorTimerLocked() {
+        self.monitorTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: self.workQueue)
+        let intervalMs = max(10, Int(self.heartbeatInterval * 1000))
+        timer.schedule(
+            deadline: .now() + .milliseconds(intervalMs),
+            repeating: .milliseconds(intervalMs),
+            leeway: .milliseconds(min(200, intervalMs / 4))
+        )
+        timer.setEventHandler { [weak self] in
+            self?.syncWithPowerStateLocked()
+        }
+        timer.resume()
+        self.monitorTimer = timer
+    }
+
+    private func startRetryTimerLocked() {
+        guard self.retryTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: self.workQueue)
+        let intervalMs = max(10, Int(self.retryInterval * 1000))
+        timer.schedule(
+            deadline: .now() + .milliseconds(intervalMs),
+            repeating: .milliseconds(intervalMs),
+            leeway: .milliseconds(min(100, intervalMs / 4))
+        )
+        timer.setEventHandler { [weak self] in
+            guard let self, self.isPendingRestore else {
+                self?.stopRetryTimerLocked()
+                return
+            }
+            self.deactivateLocked(triggerSleepIfLidClosed: self.pendingSleepIfLidClosed)
+            self.notifyChange()
+        }
+        timer.resume()
+        self.retryTimer = timer
+    }
+
+    private func stopRetryTimerLocked() {
+        self.retryTimer?.cancel()
+        self.retryTimer = nil
+    }
+
+    private func startUndockGraceTimerLocked() {
+        self.stopUndockGraceTimerLocked()
+        guard self.undockGraceMaxChecks > 0 else { return }
+        self.undockGraceRemaining = self.undockGraceMaxChecks
+        let timer = DispatchSource.makeTimerSource(queue: self.workQueue)
+        let intervalMs = max(10, Int(self.undockGraceInterval * 1000))
+        timer.schedule(
+            deadline: .now() + .milliseconds(intervalMs),
+            repeating: .milliseconds(intervalMs),
+            leeway: .milliseconds(min(100, intervalMs / 4))
+        )
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            if self.backend.externalPowerIsConnected() || !self.backend.isLidClosed() || self.ownsSystemSleepDisable {
+                self.stopUndockGraceTimerLocked()
+                return
+            }
+            if !self.backend.hasExternalDisplay() {
+                self.stopUndockGraceTimerLocked()
+                if case .failure(let err) = self.backend.triggerClamshellSleepNow() {
+                    self.setLastErrorState(err)
+                    self.notifyChange()
+                }
+                return
+            }
+            self.undockGraceRemaining -= 1
+            if self.undockGraceRemaining <= 0 {
+                self.stopUndockGraceTimerLocked()
+            }
+        }
+        timer.resume()
+        self.undockGraceTimer = timer
+    }
+
+    private func stopUndockGraceTimerLocked() {
+        self.undockGraceTimer?.cancel()
+        self.undockGraceTimer = nil
+        self.undockGraceRemaining = 0
+    }
+
+    private func beginActivityIfNeeded() {
+        guard self.activityToken == nil else { return }
+        // Prevent App Nap & timer coalescing from delaying the 4s heartbeat past the 15s daemon lease.
+        self.activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical],
+            reason: "Maintain lid-sleep guard daemon heartbeat while on external power"
+        )
+    }
+
+    private func endActivityIfHeld() {
+        guard let token = self.activityToken else { return }
+        ProcessInfo.processInfo.endActivity(token)
+        self.activityToken = nil
+    }
+
+    private func ensureAssertion() {
+        guard self.assertionID == 0 else { return }
+        switch self.backend.createPreventSystemSleepAssertion(reason: localizedString("Prevent sleep when lid is closed")) {
+        case .success(let id):
+            self.assertionID = id
+        case .failure(let err):
+            error("Failed to create companion idle-sleep assertion: \(err)")
+        }
+    }
+
+    private func releaseAssertionIfHeld() {
+        guard self.assertionID != 0 else { return }
+        let result = self.backend.releaseAssertion(self.assertionID)
         if result != kIOReturnSuccess {
             error("Failed to release lid sleep-prevention assertion: IOReturn \(result)")
         }
         self.assertionID = 0
-        self.isEnabled = false
-        self.lastError = nil
     }
 
     deinit {
-        self.stopMonitoring()
-        self.releaseAssertion()
+        self.monitorTimer?.cancel()
+        self.monitorTimer = nil
+        self.retryTimer?.cancel()
+        self.retryTimer = nil
+        self.undockGraceTimer?.cancel()
+        self.undockGraceTimer = nil
+        if let observer = self.wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            self.wakeObserver = nil
+        }
+        if let runLoop = self.loop, let source = self.source {
+            CFRunLoopRemoveSource(runLoop, source, .commonModes)
+            self.source = nil
+            self.loop = nil
+        }
+        self.deactivateLocked(triggerSleepIfLidClosed: false)
     }
 }
 
@@ -473,29 +2577,60 @@ internal class PowerFlowPortal: NSStackView {
     }
 
     @objc private func toggleLidSleep() {
-        guard self.lidSleepButton.isEnabled || self.lidSleepController.externalPowerIsConnected() else { return }
+        let canToggleOff = self.lidSleepController.isEnabled || self.lidSleepController.isPendingRestore
+        guard canToggleOff || self.lidSleepController.externalPowerIsConnected() else { return }
         self.lidSleepController.userToggle()
         self.updateLidSleepUI(externalPowerAvailable: self.lidSleepController.externalPowerIsConnected())
     }
 
     private func updateLidSleepUI(externalPowerAvailable: Bool) {
-
         let enabled = self.lidSleepController.isEnabled
-        self.lidSleepButton.isEnabled = externalPowerAvailable
+        let pendingRestore = self.lidSleepController.isPendingRestore
+        self.lidSleepButton.isEnabled = externalPowerAvailable || enabled || pendingRestore
         self.lidSleepButton.state = enabled ? .on : .off
-        self.lidSleepButton.contentTintColor = enabled
-            ? .systemGreen
-            : (externalPowerAvailable ? Design.secondaryTextColor : NSColor.tertiaryLabelColor)
+        self.lidSleepButton.contentTintColor = pendingRestore
+            ? .systemRed
+            : (enabled
+                ? .systemGreen
+                : (externalPowerAvailable ? Design.secondaryTextColor : NSColor.tertiaryLabelColor))
 
-        if enabled {
+        if pendingRestore {
+            let text = localizedString("Lid sleep restore failed")
+            self.lidSleepButton.toolTip = text
+            self.lidSleepButton.setAccessibilityLabel(text)
+            self.lidSleepChip.set(text: text, symbol: "exclamationmark.triangle.fill", color: .systemRed)
+            self.lidSleepChip.isHidden = false
+        } else if enabled {
             self.lidSleepButton.toolTip = localizedString("Allow sleep when lid is closed")
             self.lidSleepButton.setAccessibilityLabel(localizedString("Allow sleep when lid is closed"))
             self.lidSleepChip.set(text: localizedString("Lid sleep prevention active"), symbol: "moon.zzz.fill", color: .systemGreen)
             self.lidSleepChip.isHidden = false
-        } else if self.lidSleepController.lastError != nil {
-            self.lidSleepButton.toolTip = localizedString("Sleep prevention unavailable")
-            self.lidSleepButton.setAccessibilityLabel(localizedString("Sleep prevention unavailable"))
-            self.lidSleepChip.set(text: localizedString("Sleep prevention unavailable"), symbol: "exclamationmark.triangle.fill", color: .systemOrange)
+        } else if let err = self.lidSleepController.lastError {
+            let chipText: String
+            let tipText: String
+            switch err {
+            case .authorizationRequired:
+                chipText = localizedString("Lid sleep setup required")
+                tipText = localizedString("Lid sleep setup tooltip")
+            case .externallyControlled:
+                chipText = localizedString("Lid sleep external control")
+                tipText = chipText
+            case .watchdogFailed:
+                chipText = localizedString("Lid sleep watchdog failed")
+                tipText = chipText
+            case .sleepNowFailed:
+                chipText = localizedString("Lid sleep sleepnow failed")
+                tipText = chipText
+            case .verificationFailed:
+                chipText = localizedString("Lid sleep state unknown")
+                tipText = chipText
+            default:
+                chipText = localizedString("Sleep prevention unavailable")
+                tipText = chipText
+            }
+            self.lidSleepButton.toolTip = tipText
+            self.lidSleepButton.setAccessibilityLabel(tipText)
+            self.lidSleepChip.set(text: chipText, symbol: "exclamationmark.triangle.fill", color: .systemOrange)
             self.lidSleepChip.isHidden = false
         } else {
             self.lidSleepButton.toolTip = externalPowerAvailable
@@ -531,6 +2666,9 @@ internal class PowerFlowPortal: NSStackView {
     }
 
     internal func start() {
+        if Store.shared.bool(key: "CombinedModules", defaultValue: false) {
+            self.lidSleepController.syncWithPowerState()
+        }
         self.refresh()
         self.refreshTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -597,7 +2735,7 @@ internal class PowerFlowPortal: NSStackView {
             self.isHidden = !self.available
             self.onResize?()
         }
-        self.updateLidSleepUI(externalPowerAvailable: model.externalConnected)
+        self.updateLidSleepUI(externalPowerAvailable: self.lidSleepController.externalPowerIsConnected())
         guard self.available else { return }
 
         self.updateChips(model)

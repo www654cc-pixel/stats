@@ -146,6 +146,13 @@
 "Available on external power only" = "Available on external power only";
 "Lid sleep prevention active" = "Lid sleep prevention active";
 "Sleep prevention unavailable" = "Sleep prevention unavailable";
+"Lid sleep setup required" = "Lid sleep setup required";
+"Lid sleep setup tooltip" = "One-time sudoers rule for pmset disablesleep is required (see scripts/install-lid-sleep-sudoers.sh)";
+"Lid sleep restore failed" = "Failed to restore normal sleep — retrying";
+"Lid sleep external control" = "Sleep disabled by another app";
+"Lid sleep watchdog failed" = "Sleep guard daemon unavailable";
+"Lid sleep sleepnow failed" = "Failed to trigger immediate sleep";
+"Lid sleep state unknown" = "Unable to verify system sleep state";
 "Auto-enable lid sleep prevention on external power" = "Auto-enable lid sleep prevention on external power";
 "Report a bug" = "Report a bug";
 "Support the application" = "Support the application";
